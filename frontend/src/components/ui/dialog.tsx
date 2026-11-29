@@ -37,7 +37,7 @@ function DialogOverlay({
     <DialogPrimitive.Overlay
       data-slot="dialog-overlay"
       className={cn(
-        "fixed inset-0 isolate z-50 bg-black/50 duration-100 supports-backdrop-filter:backdrop-blur-[2px] data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
+        "fixed inset-0 isolate z-50 bg-black/20 duration-100 supports-backdrop-filter:backdrop-blur-md dark:bg-black/40 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
         className
       )}
       {...props}
@@ -60,7 +60,7 @@ function DialogContent({
         <DialogPrimitive.Content
           data-slot="dialog-content"
           className={cn(
-            "pointer-events-auto relative grid max-h-[calc(100dvh-2rem)] w-full max-w-full grid-cols-1 gap-5 overflow-x-hidden overflow-y-auto overscroll-contain rounded-xl border border-border/60 bg-popover p-6 text-sm/relaxed text-popover-foreground shadow-lg duration-150 outline-none *:min-w-0 sm:max-h-[calc(100dvh-3rem)] sm:max-w-lg data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
+            "pointer-events-auto relative grid max-h-[calc(100dvh-2rem)] w-full max-w-full grid-cols-1 gap-5 overflow-x-hidden overflow-y-auto overscroll-contain glass-float rounded-2xl border border-border/60 bg-popover p-6 text-sm/relaxed text-popover-foreground duration-150 outline-none *:min-w-0 sm:max-h-[calc(100dvh-3rem)] sm:max-w-lg data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
             className
           )}
           {...props}
@@ -70,7 +70,7 @@ function DialogContent({
             <DialogPrimitive.Close data-slot="dialog-close" asChild>
               <Button
                 variant="ghost"
-                className="absolute top-3.5 right-3.5 rounded-lg text-muted-foreground hover:text-foreground"
+                className="absolute top-3.5 right-3.5 rounded-full text-muted-foreground hover:text-foreground"
                 size="icon-sm"
               >
                 <X />

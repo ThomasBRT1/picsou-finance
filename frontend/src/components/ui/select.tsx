@@ -95,7 +95,7 @@ function SelectContent({
         sideOffset={4}
         collisionPadding={collisionPadding}
         className={cn(
-          "relative z-[60] max-h-72 min-w-[8rem] overflow-x-hidden overflow-y-auto rounded-xl border border-border/60 bg-popover p-1 text-popover-foreground shadow-lg duration-100 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
+          "glass-float relative z-[60] max-h-72 min-w-[8rem] overflow-x-hidden overflow-y-auto rounded-2xl border border-border/60 bg-popover p-1 text-popover-foreground duration-100 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
           position === "popper" &&
             "w-(--radix-select-trigger-width) max-w-[calc(100vw-2rem)]",
           className

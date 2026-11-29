@@ -10,10 +10,32 @@ function themeBlock(selector: string): string {
   return block
 }
 
+/** Surfaces laid straight onto the canvas; every other translucent token sits on a card. */
+const CANVAS_SURFACES = new Set(['background', 'card', 'popover', 'sidebar'])
+
+/**
+ * Liquid Glass tokens are translucent (`oklch(l c h / a)`). Each one is resolved to the colour it
+ * actually renders as: composited over the opaque `--canvas` (surfaces) or over the composited
+ * card (fills drawn inside a card, like muted tracks). The ambient colour fields behind the canvas
+ * are faint enough that the canvas stands in for them.
+ */
 function themeTokens(selector: string): Record<string, Rgb> {
+  const raw: Record<string, { rgb: Rgb; alpha: number }> = {}
+  for (const [, name, l, c, h, a] of themeBlock(selector).matchAll(
+    /--([\w-]+):\s*oklch\(([\d.]+) ([\d.]+) ([\d.]+)(?: \/ ([\d.]+))?\)/g,
+  )) {
+    raw[name!] = { rgb: oklchToLinearSrgb(Number(l), Number(c), Number(h)), alpha: a === undefined ? 1 : Number(a) }
+  }
+  const canvas = raw.canvas?.rgb
+  if (!canvas) throw new Error(`no --canvas in ${selector}`)
+  const over = (name: string, surface: Rgb) => {
+    const token = raw[name]!
+    return token.alpha >= 1 ? token.rgb : tint(token.rgb, surface, token.alpha)
+  }
+  const card = over('card', canvas)
   const tokens: Record<string, Rgb> = {}
-  for (const [, name, l, c, h] of themeBlock(selector).matchAll(/--([\w-]+):\s*oklch\(([\d.]+) ([\d.]+) ([\d.]+)\)/g)) {
-    tokens[name!] = oklchToLinearSrgb(Number(l), Number(c), Number(h))
+  for (const name of Object.keys(raw)) {
+    tokens[name] = name === 'card' ? card : over(name, CANVAS_SURFACES.has(name) ? canvas : card)
   }
   return tokens
 }

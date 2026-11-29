@@ -44,7 +44,7 @@ function DropdownMenuContent({
         align={align}
         collisionPadding={collisionPadding}
         className={cn(
-          "z-[60] max-h-(--radix-dropdown-menu-content-available-height) min-w-48 max-w-[calc(100vw-2rem)] origin-(--radix-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-xl border border-border/60 bg-popover p-1.5 text-sm text-popover-foreground shadow-lg duration-100 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0 **:data-[slot$=-item]:data-highlighted:bg-accent **:data-[slot$=-item]:data-highlighted:text-accent-foreground **:data-[slot$=-separator]:bg-border/60 **:data-[slot$=-trigger]:aria-expanded:bg-accent **:data-[variant=destructive]:text-destructive",
+          "glass-float z-[60] max-h-(--radix-dropdown-menu-content-available-height) min-w-48 max-w-[calc(100vw-2rem)] origin-(--radix-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-2xl border border-border/60 bg-popover p-1.5 text-sm text-popover-foreground shadow-lg duration-100 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0 **:data-[slot$=-item]:data-highlighted:bg-accent **:data-[slot$=-item]:data-highlighted:text-accent-foreground **:data-[slot$=-separator]:bg-border/60 **:data-[slot$=-trigger]:aria-expanded:bg-accent **:data-[variant=destructive]:text-destructive",
           className
         )}
         {...props}
@@ -248,7 +248,7 @@ function DropdownMenuSubContent({
       data-slot="dropdown-menu-sub-content"
       collisionPadding={collisionPadding}
       className={cn(
-        "z-[60] min-w-48 max-w-[calc(100vw-2rem)] origin-(--radix-dropdown-menu-content-transform-origin) overflow-hidden rounded-xl border border-border/60 bg-popover p-1.5 text-sm text-popover-foreground shadow-lg duration-100 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0 **:data-[slot$=-item]:data-highlighted:bg-accent **:data-[slot$=-item]:data-highlighted:text-accent-foreground **:data-[slot$=-separator]:bg-border/60 **:data-[slot$=-trigger]:aria-expanded:bg-accent **:data-[variant=destructive]:text-destructive",
+        "glass-float z-[60] min-w-48 max-w-[calc(100vw-2rem)] origin-(--radix-dropdown-menu-content-transform-origin) overflow-hidden rounded-2xl border border-border/60 bg-popover p-1.5 text-sm text-popover-foreground shadow-lg duration-100 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0 **:data-[slot$=-item]:data-highlighted:bg-accent **:data-[slot$=-item]:data-highlighted:text-accent-foreground **:data-[slot$=-separator]:bg-border/60 **:data-[slot$=-trigger]:aria-expanded:bg-accent **:data-[variant=destructive]:text-destructive",
         className
       )}
       {...props}

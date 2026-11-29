@@ -39,8 +39,8 @@ function MobileNavItem({
       end={end}
       title={label}
       className={cn(
-        'flex size-10 items-center justify-center rounded-lg bg-muted text-muted-foreground transition-colors',
-        isActive && 'ring-1 ring-border bg-muted text-foreground',
+        'flex size-10 items-center justify-center rounded-full text-muted-foreground transition-[background-color,color,transform] active:scale-90',
+        isActive && 'liquid-primary bg-primary text-primary-foreground',
       )}
     >
       <Icon className="size-5" weight={isActive ? 'fill' : 'regular'} aria-hidden="true" />
@@ -53,7 +53,7 @@ export function MobileBottomNav() {
 
   return (
     <nav className="fixed bottom-4 inset-x-4 z-40 md:hidden">
-      <div className="flex items-center justify-between rounded-xl bg-background px-3 py-3 ring-1 ring-border">
+      <div className="glass-float flex items-center justify-between rounded-full bg-sidebar px-2.5 py-2.5">
         {MOBILE_NAV_ITEMS.map((item) => (
           <MobileNavItem
             key={item.path}

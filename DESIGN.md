@@ -59,6 +59,24 @@ spacing:
   btn-h-lg: "3rem"
 ---
 
+> **Fork note: Liquid Glass.** This fork replaces the flat "Coffre Lumineux" surfaces with a
+> Liquid Glass material. The palette, typography and semantic colour rules below still apply;
+> what changes is elevation and shape:
+>
+> - **Canvas.** An opaque `--canvas` lit by four soft ambient colour fields (`--ambient-1..4`,
+>   painted by `body::before`). Every surface token (`--background`, `--card`, `--popover`,
+>   `--muted`, `--sidebar`...) is translucent and composites over it.
+> - **Material.** Three utilities in `frontend/src/index.css`: `glass` (cards), `glass-float`
+>   (sidebar, mobile nav, dialogs, sheets, menus, selects) and `glass-control` (outline/secondary
+>   buttons, tab lists, segmented controls). Each blurs and saturates the backdrop, adds a
+>   specular rim (`--glass-rim`), a diagonal sheen (`--glass-sheen`) and a soft shadow, composed
+>   with Tailwind's ring variables so `ring-*` keeps working.
+> - **Primary.** `liquid-primary` gives Coffre Blue fills a glossy cap and a tinted drop shadow.
+> - **Shape.** `--radius` is 1rem; buttons, badges, tabs and segmented controls are pills.
+> - **Accessibility.** `prefers-reduced-transparency` falls back to opaque cards and popovers;
+>   `theme-contrast.test.ts` checks contrast against the composited colours.
+> - The Flat-By-Default and No-Glow rules (§4) are superseded by this material in the fork.
+
 # Design System: Picsou
 
 ## 1. Overview

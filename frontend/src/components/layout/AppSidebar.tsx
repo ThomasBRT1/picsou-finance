@@ -120,16 +120,16 @@ function NavItem({
       asChild
       variant={isActive ? 'muted' : 'default'}
       className={cn(
-        'min-h-[54px] rounded-xl px-3 py-2',
-        isActive && 'bg-muted ring-1 ring-border',
+        'min-h-[54px] rounded-2xl px-3 py-2 [a]:hover:bg-(--glass-control)',
+        isActive && 'glass-control bg-sidebar-accent [a]:hover:bg-sidebar-accent [&_[data-slot=item-description]]:text-foreground/70',
       )}
     >
       <NavLink to={to} end={end}>
         <ItemMedia
           variant="icon"
           className={cn(
-            'flex size-8 items-center justify-center rounded-lg bg-muted text-muted-foreground',
-            isActive && 'text-foreground',
+            'flex size-8 items-center justify-center rounded-full bg-muted text-muted-foreground transition-colors',
+            isActive && 'liquid-primary bg-primary text-primary-foreground',
           )}
         >
           <Icon className="size-4" weight={isActive ? 'fill' : 'regular'} aria-hidden="true" />
@@ -190,7 +190,7 @@ export function AppSidebar() {
 
   return (
     <nav
-      className="hidden h-[calc(100vh-2rem)] w-64 shrink-0 flex-col rounded-xl bg-background px-2.5 py-3.5 md:flex"
+      className="glass-float hidden h-[calc(100vh-2rem)] w-64 shrink-0 flex-col rounded-3xl bg-sidebar px-2.5 py-3.5 md:flex"
     >
       <div className="mb-3 flex items-center px-3">
         <span className="font-heading text-[22px] font-bold leading-7 tracking-tight text-foreground select-none">
@@ -226,7 +226,7 @@ export function AppSidebar() {
             <Item
               asChild
               variant="default"
-              className="min-h-[52px] w-full rounded-xl px-3 py-2 text-left transition-colors hover:bg-muted"
+              className="min-h-[52px] w-full rounded-2xl px-3 py-2 text-left transition-colors hover:bg-(--glass-control)"
             >
               <button type="button" aria-label={t('nav.account')}>
                 <Avatar className="size-9 shrink-0 rounded-lg after:rounded-lg">
