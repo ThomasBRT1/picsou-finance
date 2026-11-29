@@ -361,6 +361,14 @@
 }
 
 
+/* Unlayered and more specific than a bare `body` rule, so a host page that wraps the app (an
+   embedding preview, a webview shell) cannot paint an opaque body over the ambient canvas, nor swap the app's ink and typeface. */
+html body {
+  background-color: transparent;
+  color: var(--foreground);
+  font: inherit;
+}
+
 /* Surfaces assembled outside the shared primitives (settings tiles, chart tooltips, segmented
    controls) pick up the same frosting, so no translucent panel ever shows unblurred noise. */
 .bg-card:not([data-slot]),
