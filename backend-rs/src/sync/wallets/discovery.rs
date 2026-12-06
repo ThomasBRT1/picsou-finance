@@ -24,6 +24,8 @@ const MAX_LOOKUPS_PER_SYNC: usize = 8;
 /// How long an unlisted contract stays unlisted before CoinGecko is asked again.
 const UNLISTED_RECHECK: chrono::Duration = chrono::Duration::days(7);
 const MAX_RETRIES: u32 = 2;
+/// Blockscout builds the whole list per request: slower than an RPC call.
+const EXPLORER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const RETRY_BACKOFF: std::time::Duration = std::time::Duration::from_millis(200);
 /// Decimal keeps 28 significant digits; a larger raw balance loses its last digits.
 const MAX_DIGITS: usize = 28;
@@ -116,10 +118,10 @@ async fn fetch_reported(
     // Transport failures are retried as the RPC calls are; an answer is never retried.
     let mut attempt = 0;
     let body = loop {
-        let request = state.http.get(&url).header("Accept", "application/json");
-        match rpc::send_capped(request, MAX_EXPLORER_BYTES).await {
+        match get_token_list(state, &url).await {
             Ok(Some(body)) => break body,
-            Ok(None) => return Err(WalletError::rpc(format!("{context}: empty answer"))),
+            // Blockscout answers 404 for an address it has never seen on its network.
+            Ok(None) => return Ok(Vec::new()),
             Err(e) if attempt >= MAX_RETRIES => {
                 return Err(WalletError::rpc(format!("{context}: {}", e.0)));
             }
@@ -135,6 +137,41 @@ async fn fetch_reported(
         )));
     };
     Ok(items.iter().filter_map(reported_token).collect())
+}
+
+/// One explorer GET: None for a 404 (nothing held there), the parsed body otherwise.
+async fn get_token_list(state: &AppState, url: &str) -> Result<Option<Value>, rpc::CallError> {
+    let response = state
+        .http
+        .get(url)
+        .header("Accept", "application/json")
+        .timeout(EXPLORER_TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| rpc::CallError(rpc::describe(&e)))?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    let response = response
+        .error_for_status()
+        .map_err(|e| rpc::CallError(rpc::describe(&e)))?;
+    match rpc::read_json(response, MAX_EXPLORER_BYTES).await? {
+        Some(body) => Ok(Some(body)),
+        None => Err(rpc::CallError("empty answer".to_owned())),
+    }
+}
+
+/// The contracts of `network` known to be listed, with their ticker: what an explorer outage
+/// still reads over RPC, so a held token is neither dropped nor pruned.
+pub async fn listed_contracts(
+    state: &AppState,
+    network: &str,
+) -> Result<Vec<(String, String)>, WalletError> {
+    Ok(cached_verdicts(state, network)
+        .await?
+        .into_iter()
+        .filter_map(|(contract, (ticker, _))| ticker.map(|t| (contract, t)))
+        .collect())
 }
 
 /// An ERC-20 entry with a usable contract, decimals and positive value; anything else (NFTs,

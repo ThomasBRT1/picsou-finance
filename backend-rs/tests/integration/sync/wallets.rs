@@ -705,8 +705,40 @@ async fn a_curated_token_reported_by_the_explorer_is_not_counted_twice() {
 }
 
 #[tokio::test]
-async fn an_explorer_outage_fails_the_evm_sync_instead_of_dropping_tokens() {
+async fn an_address_the_explorer_has_never_seen_holds_no_token() {
     let h = Harness::new().await;
+    h.evm(&[("ethereum", &wei(1_000_000_000_000_000_000))], &[])
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex("^/explorer/optimism/"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({"message": "Not found"})))
+        .with_priority(1)
+        .mount(&h.chain)
+        .await;
+    h.prices(&[("ETH", "2000")]);
+    let response = h.add("EVM", EVM_ADDRESS, None).await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert_eq!(response.json()["currentBalance"], num("2000.00"));
+}
+
+#[tokio::test]
+async fn an_explorer_outage_reads_the_known_listed_tokens_over_rpc() {
+    let h = Harness::new().await;
+    h.evm(&[("ethereum", &wei(1_000_000_000_000_000_000))], &[])
+        .await;
+    h.explorer("arbitrum", &[(LISTED_TOKEN, 6, "7000000")])
+        .await;
+    h.listings(
+        &[("ETH", "2000"), ("PICS", "1")],
+        &[(LISTED_TOKEN, TokenListing::Listed("PICS".into()))],
+    );
+    let id = h.add("EVM", EVM_ADDRESS, None).await.json()["id"]
+        .as_i64()
+        .unwrap();
+    let wallet = h.wallets().await[0]["id"].as_i64().unwrap();
+
+    // The explorer goes down; the token now holds 9 over RPC (decimals 6).
+    h.chain.reset().await;
     h.evm(&[("ethereum", &wei(1_000_000_000_000_000_000))], &[])
         .await;
     Mock::given(method("GET"))
@@ -715,11 +747,56 @@ async fn an_explorer_outage_fails_the_evm_sync_instead_of_dropping_tokens() {
         .with_priority(1)
         .mount(&h.chain)
         .await;
-    h.prices(&[("ETH", "2000")]);
-    let response = h.add("EVM", EVM_ADDRESS, None).await;
+    Mock::given(method("POST"))
+        .and(path("/evm/arbitrum"))
+        .and(body_partial_json(
+            json!({"method": "eth_call", "params": [{"to": LISTED_TOKEN, "data": "0x313ce567"}]}),
+        ))
+        .respond_with(rpc_result(json!("0x6")))
+        .with_priority(1)
+        .mount(&h.chain)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/evm/arbitrum"))
+        .and(body_partial_json(
+            json!({"method": "eth_call", "params": [{"to": LISTED_TOKEN}]}),
+        ))
+        .respond_with(rpc_result(json!("0x895440")))
+        .with_priority(2)
+        .mount(&h.chain)
+        .await;
+    let response = h.sync(wallet).await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert_eq!(
+        h.holdings(id).await,
+        vec![("ETH".into(), d("1")), ("PICS".into(), d("9"))]
+    );
+
+    // Neither the explorer nor the RPC can read it: the sync fails rather than drop it.
+    h.chain.reset().await;
+    h.evm(&[("ethereum", &wei(1_000_000_000_000_000_000))], &[])
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex("^/explorer/arbitrum/"))
+        .respond_with(ResponseTemplate::new(503))
+        .with_priority(1)
+        .mount(&h.chain)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/evm/arbitrum"))
+        .and(body_partial_json(
+            json!({"method": "eth_call", "params": [{"to": LISTED_TOKEN}]}),
+        ))
+        .respond_with(rpc_error())
+        .with_priority(1)
+        .mount(&h.chain)
+        .await;
+    let response = h.sync(wallet).await;
     assert_eq!(response.status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(response.json()["detail"], sync_failed("EVM"));
-    assert_eq!(h.account_count().await, 0);
+    assert_eq!(
+        h.holdings(id).await,
+        vec![("ETH".into(), d("1")), ("PICS".into(), d("9"))]
+    );
 }
 
 #[tokio::test]

@@ -14,6 +14,7 @@ use super::rpc::{self, WalletBalance, WalletError, as_text};
 use crate::AppState;
 
 const BALANCE_OF_SELECTOR: &str = "0x70a08231";
+const DECIMALS_SELECTOR: &str = "0x313ce567";
 const MESSAGE_ADDRESS_LIMIT: usize = 64;
 const MAX_RETRIES: u32 = 2;
 const RETRY_BACKOFF: Duration = Duration::from_millis(200);
@@ -240,7 +241,21 @@ async fn fetch_network(
     let discovered = match &net.discovery {
         Some(d) => {
             let known: Vec<&str> = net.tokens.iter().map(|t| t.contract).collect();
-            discovery::discover(state, net.url_key, net.display_name, d, &known, address).await?
+            match discovery::discover(state, net.url_key, net.display_name, d, &known, address)
+                .await
+            {
+                Ok(found) => found,
+                // The explorer is down: the tokens already known to be listed are still read over
+                // RPC, so none is dropped (and pruned) while it is.
+                Err(e) if e.expected => {
+                    tracing::warn!(
+                        "{} -- reading the known listed tokens over RPC instead",
+                        e.message
+                    );
+                    fetch_listed(state, url, net, &known, address).await?
+                }
+                Err(e) => return Err(e),
+            }
         }
         None => Vec::new(),
     };
@@ -268,6 +283,37 @@ async fn fetch_network(
         );
     }
     balances.extend(discovered);
+    Ok(balances)
+}
+
+/// The balances of this network's contracts known to be listed, read over RPC: decimals(), then
+/// balanceOf. Any failure fails the sync rather than drop a held token.
+async fn fetch_listed(
+    state: &AppState,
+    url: &str,
+    net: &EvmNetwork,
+    curated: &[&str],
+    address: &str,
+) -> Result<Vec<WalletBalance>, WalletError> {
+    let mut balances = Vec::new();
+    for (contract, ticker) in discovery::listed_contracts(state, net.url_key).await? {
+        if curated.iter().any(|c| c.eq_ignore_ascii_case(&contract)) {
+            continue;
+        }
+        let context = format!("{} decimals {ticker}", net.display_name);
+        let request = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "eth_call",
+            "params": [{"to": contract, "data": DECIMALS_SELECTOR}, "latest"],
+        });
+        let result = call(state, url, &request, &context).await?;
+        let decimals = u32::try_from(parse_hex(&as_text(&result), &context)?)
+            .ok()
+            .filter(|d| *d <= 28)
+            .ok_or_else(|| out_of_range(&context))?;
+        balances.push(fetch_erc20(state, url, net, &contract, &ticker, decimals, address).await?);
+    }
     Ok(balances)
 }
 
@@ -299,7 +345,28 @@ async fn fetch_token(
     token: &Erc20Token,
     address: &str,
 ) -> Result<WalletBalance, WalletError> {
-    let context = format!("{} balanceOf {}", net.display_name, token.symbol);
+    fetch_erc20(
+        state,
+        url,
+        net,
+        token.contract,
+        token.symbol,
+        token.decimals,
+        address,
+    )
+    .await
+}
+
+async fn fetch_erc20(
+    state: &AppState,
+    url: &str,
+    net: &EvmNetwork,
+    contract: &str,
+    symbol: &str,
+    decimals: u32,
+    address: &str,
+) -> Result<WalletBalance, WalletError> {
+    let context = format!("{} balanceOf {symbol}", net.display_name);
     let data = format!(
         "{BALANCE_OF_SELECTOR}{:0>64}",
         address[2..].to_ascii_lowercase()
@@ -308,19 +375,16 @@ async fn fetch_token(
         "jsonrpc": "2.0",
         "id": 1,
         "method": "eth_call",
-        "params": [{"to": token.contract, "data": data}, "latest"],
+        "params": [{"to": contract, "data": data}, "latest"],
     });
     let result = call(state, url, &request, &context).await?;
     let hex = as_text(&result);
     // A call to a non-contract address answers "0x": no balance.
     if hex.chars().count() <= 2 {
-        return Ok(WalletBalance::new(token.symbol, Decimal::ZERO));
+        return Ok(WalletBalance::new(symbol, Decimal::ZERO));
     }
     let raw = parse_hex(&hex, &context)?;
-    Ok(WalletBalance::new(
-        token.symbol,
-        scaled(raw, token.decimals, &context)?,
-    ))
+    Ok(WalletBalance::new(symbol, scaled(raw, decimals, &context)?))
 }
 
 /// One RPC call with a per-attempt timeout and two retries on transport failures; a JSON-RPC

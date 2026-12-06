@@ -79,20 +79,20 @@ pub struct CallError(pub String);
 /// Sends the request and parses the body; an empty body is None, as WebClient's bodyToMono
 /// completes empty.
 pub async fn send(request: reqwest::RequestBuilder) -> Result<Option<Value>, CallError> {
-    send_capped(request, MAX_RESPONSE_BYTES).await
-}
-
-/// send with its own body cap, for an answer that lists many items at once.
-pub async fn send_capped(
-    request: reqwest::RequestBuilder,
-    max_bytes: usize,
-) -> Result<Option<Value>, CallError> {
     let response = request
         .timeout(CALL_TIMEOUT)
         .send()
         .await
         .and_then(reqwest::Response::error_for_status)
         .map_err(|e| CallError(without_url(&e)))?;
+    read_json(response, MAX_RESPONSE_BYTES).await
+}
+
+/// Reads a response body (capped) as JSON; an empty body is None.
+pub async fn read_json(
+    response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Option<Value>, CallError> {
     let body = read_capped_bytes(response, max_bytes)
         .await
         .map_err(|e| match e {
@@ -107,6 +107,11 @@ pub async fn send_capped(
     serde_json::from_slice(&body)
         .map(Some)
         .map_err(|e| CallError(format!("unreadable body: {e}")))
+}
+
+/// A transport or status error, without the URL.
+pub fn describe(error: &reqwest::Error) -> String {
+    without_url(error)
 }
 
 /// Bitcoin URLs carry the address in their path, so they stay out of the logs.

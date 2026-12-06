@@ -23,7 +23,8 @@ exact contract (`GET /coins/{platform}/contract/{contract}`); its CoinGecko symb
 in a new `evm_token_contract` table: a listed contract forever, an unlisted one for seven days, an
 undecided one (CoinGecko rate-limited or unreachable) not at all. At most eight new contracts per
 network are asked per sync, the ones the explorer knows a market rate for first. An explorer
-failure fails the sync like a native-balance failure. BNB Chain and Avalanche keep the curated
+failure falls back to reading the already-listed contracts over RPC; a 404 (address unknown to
+the explorer) means no token. BNB Chain and Avalanche keep the curated
 list only, having no keyless Blockscout.
 
 ## Alternatives considered
@@ -59,8 +60,8 @@ a CoinGecko outage never prunes a discovered holding.
 - A token whose CoinGecko symbol is already taken in `crypto_asset` by another coin (bridged
   coins) is tracked as `SYMBOL.<network>`, a separate holding; a symbol Yahoo quotes as a security
   is never learned, so such a token is not tracked.
-- A Blockscout outage on one network fails the whole EVM sync until it recovers (the last balance
-  stays shown), the same rule as an RPC outage.
+- During a Blockscout outage, only contracts already known to be listed are read (over RPC); a
+  token first bought during the outage appears once the explorer is back.
 - Balances beyond 28 significant digits lose their least significant digits.
 - BNB Chain and Avalanche still need a curated entry per token.
 
