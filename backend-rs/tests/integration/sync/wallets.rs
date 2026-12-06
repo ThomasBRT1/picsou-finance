@@ -216,8 +216,11 @@ impl Harness {
             .await;
     }
 
+    /// Signs in afresh, so a sync after a clock jump is not refused for an expired session.
     async fn sync(&self, wallet: i64) -> picsou::testing::Response {
-        self.client
+        self.app
+            .login("alex", "password-1234")
+            .await
             .post(&format!("/api/crypto/wallet/{wallet}/sync"))
             .send()
             .await
@@ -557,6 +560,48 @@ async fn a_token_no_longer_held_is_pruned() {
 
 const LISTED_TOKEN: &str = "0x1111111111111111111111111111111111111111";
 const SPAM_TOKEN: &str = "0x2222222222222222222222222222222222222222";
+const BRIDGED_TOKEN: &str = "0x3333333333333333333333333333333333333333";
+const EQUITY_TOKEN: &str = "0x4444444444444444444444444444444444444444";
+
+#[tokio::test]
+async fn at_most_eight_new_contracts_are_asked_per_network_and_sync() {
+    let h = Harness::new().await;
+    h.evm(&[("ethereum", &wei(1_000_000_000_000_000_000))], &[])
+        .await;
+    let contracts: Vec<String> = (1..=10).map(|i| format!("0x{i:040x}")).collect();
+    let tokens: Vec<(&str, u32, &str)> = contracts.iter().map(|c| (c.as_str(), 0, "1")).collect();
+    h.explorer("optimism", &tokens).await;
+    let asked = h.listings(&[("ETH", "2000")], &[]);
+    let response = h.add("EVM", EVM_ADDRESS, None).await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert_eq!(asked.lock().unwrap().len(), 8);
+}
+
+#[tokio::test]
+async fn an_unlisted_contract_is_asked_again_after_a_week() {
+    let h = Harness::new().await;
+    h.evm(&[("ethereum", &wei(1_000_000_000_000_000_000))], &[])
+        .await;
+    h.explorer("ethereum", &[(SPAM_TOKEN, 0, "1")]).await;
+    let asked = h.listings(&[("ETH", "2000")], &[(SPAM_TOKEN, TokenListing::Unlisted)]);
+    h.add("EVM", EVM_ADDRESS, None).await;
+    let wallet = h.wallets().await[0]["id"].as_i64().unwrap();
+    assert_eq!(asked.lock().unwrap().len(), 1);
+
+    h.app
+        .clock
+        .advance(std::time::Duration::from_secs(6 * 86_400));
+    assert_eq!(h.sync(wallet).await.status, StatusCode::OK);
+    assert_eq!(
+        asked.lock().unwrap().len(),
+        1,
+        "still remembered after 6 days"
+    );
+
+    h.app.clock.advance(std::time::Duration::from_secs(86_400));
+    assert_eq!(h.sync(wallet).await.status, StatusCode::OK);
+    assert_eq!(asked.lock().unwrap().len(), 2, "asked again after 7 days");
+}
 
 #[tokio::test]
 async fn discovered_tokens_count_only_when_listed_and_spam_is_left_out() {
@@ -698,13 +743,47 @@ async fn coingecko_lists_a_discovered_contract_and_prices_it() {
     Mock::given(method("GET"))
         .and(path("/simple/price"))
         .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"picsou-coin": {"eur": 2}, "ethereum": {"eur": 2000}})),
+            ResponseTemplate::new(200).set_body_json(
+                json!({"picsou-coin": {"eur": 2}, "bridged-picsou-coin": {"eur": 1}}),
+            ),
         )
         .mount(&coingecko)
         .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/coins/ethereum/contract/{BRIDGED_TOKEN}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"id": "bridged-picsou-coin", "symbol": "pics", "name": "Bridged Picsou"}),
+        ))
+        .mount(&coingecko)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/coins/ethereum/contract/{EQUITY_TOKEN}")))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id": "acme-token", "symbol": "acme", "name": "Acme Token"})),
+        )
+        .mount(&coingecko)
+        .await;
+    // Yahoo quotes ACME (a stock) and knows no other symbol.
+    let yahoo = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v8/finance/chart/ACME"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"chart": {"result": [
+                {"meta": {"regularMarketPrice": 10.0, "currency": "EUR"}}
+            ]}})),
+        )
+        .with_priority(1)
+        .mount(&yahoo)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(404))
+        .with_priority(10)
+        .mount(&yahoo)
+        .await;
     let mut builder = TestApp::builder()
         .with_admin()
+        .env("YAHOO_FINANCE_BASE_URL", yahoo.uri())
         .env("COINGECKO_BASE_URL", coingecko.uri());
     for (key, name) in NETWORKS {
         builder = builder.env(key, format!("{}/evm/{name}", chain.uri()));
@@ -724,6 +803,8 @@ async fn coingecko_lists_a_discovered_contract_and_prices_it() {
         &[
             (LISTED_TOKEN, 18, "3000000000000000000"),
             (SPAM_TOKEN, 0, "500"),
+            (BRIDGED_TOKEN, 0, "4"),
+            (EQUITY_TOKEN, 0, "7"),
         ],
     )
     .await;
@@ -731,8 +812,18 @@ async fn coingecko_lists_a_discovered_contract_and_prices_it() {
     let response = h.add("EVM", EVM_ADDRESS, None).await;
     assert_eq!(response.status, StatusCode::OK, "{}", response.text());
     let id = response.json()["id"].as_i64().unwrap();
-    assert_eq!(h.holdings(id).await, vec![("PICS".into(), d("3"))]);
-    assert_eq!(response.json()["currentBalance"], num("6.00"));
+    assert_eq!(
+        h.holdings(id).await,
+        vec![("PICS".into(), d("3")), ("PICS.ETH".into(), d("4"))],
+        "the bridged coin gets its own ticker; the stock's ticker is never taken"
+    );
+    assert_eq!(response.json()["currentBalance"], num("10.00"));
+    let acme: i64 =
+        picsou::db::query_scalar("SELECT count(*) FROM crypto_asset WHERE ticker = 'ACME'")
+            .fetch_one(&h.app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(acme, 0, "a quoted security is never learned as a coin");
     let learned: Option<String> =
         picsou::db::query_scalar("SELECT coingecko_id FROM crypto_asset WHERE ticker = 'PICS'")
             .fetch_optional(&h.app.state.db)
@@ -749,6 +840,8 @@ async fn coingecko_lists_a_discovered_contract_and_prices_it() {
         vec![
             (LISTED_TOKEN.to_owned(), Some("PICS".to_owned())),
             (SPAM_TOKEN.to_owned(), None),
+            (BRIDGED_TOKEN.to_owned(), Some("PICS.ETH".to_owned())),
+            (EQUITY_TOKEN.to_owned(), None),
         ]
     );
 }

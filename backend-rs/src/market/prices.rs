@@ -21,7 +21,7 @@ use tokio::sync::watch;
 use super::coingecko::{CoinGecko, ContractListing};
 use super::isin_prices::{IsinPriceService, IsinQuote};
 use super::metals::{self, PreciousMetals};
-use super::yahoo::{QuoteProbe, YahooFinance};
+use super::yahoo::{QuoteProbe, YahooFinance, safe};
 use crate::clock::AppClock;
 use crate::ledger::prices::{self, MAX_FALLBACK_AGE_DAYS, PriceRead, Quote};
 use crate::ledger::sync_values::java_is_blank;
@@ -94,6 +94,20 @@ pub enum ContractTicker {
     Unlisted,
     /// CoinGecko could not be asked: decide on a later sync.
     Undecided,
+}
+
+/// The suffix that tells a network's bridged coin apart from the coin its symbol names.
+fn platform_suffix(platform: &str) -> Option<&'static str> {
+    Some(match platform {
+        "ethereum" => "ETH",
+        "polygon-pos" => "POL",
+        "arbitrum-one" => "ARB",
+        "optimistic-ethereum" => "OP",
+        "base" => "BASE",
+        "binance-smart-chain" => "BNB",
+        "avalanche" => "AVAX",
+        _ => return None,
+    })
 }
 
 pub struct PriceService {
@@ -390,40 +404,70 @@ impl PriceService {
     }
 
     /// The registry ticker of the coin CoinGecko lists at a token contract, learned on first
-    /// sight. A contract whose symbol the registry already maps to another coin is `Unlisted`: a
-    /// ticker prices one coin only, so the token would otherwise take a stranger's price.
+    /// sight. Its CoinGecko symbol is the ticker unless the registry already gives that symbol to
+    /// another coin (a bridged USDC.e is not Circle's USDC): then `SYMBOL.<network>`, so each coin
+    /// keeps its own price. A ticker Yahoo quotes is refused, as learn_crypto_tickers does, so a
+    /// token never takes over a stock's ticker and its price history.
     pub async fn identify_contract(&self, platform: &str, contract: &str) -> ContractTicker {
         let (coin, symbol) = match self.coingecko.coin_by_contract(platform, contract).await {
             ContractListing::Listed { coin, symbol } => (coin, symbol),
             ContractListing::Unlisted => return ContractTicker::Unlisted,
             ContractListing::Undecided => return ContractTicker::Undecided,
         };
-        if let Err(e) = self.coingecko.learn(&symbol, &coin.id, &coin.name).await {
-            tracing::warn!("Could not store crypto asset {symbol}: {e}");
-            return ContractTicker::Undecided;
+        let mut candidates = vec![symbol.clone()];
+        if let Some(suffix) = platform_suffix(platform) {
+            candidates.push(format!("{symbol}.{suffix}"));
         }
-        let wanted = BTreeSet::from([symbol.clone()]);
-        match self.coingecko.coin_ids(&wanted).await.get(&symbol) {
-            Some(id) if *id == coin.id => {
-                self.retry_after
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&symbol);
-                self.cache
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&symbol);
-                ContractTicker::Ticker(symbol)
+        for ticker in candidates {
+            if java_is_blank(&ticker)
+                || ticker == "EUR"
+                || ticker.len() > MAX_LEARNABLE_TICKER_LENGTH
+            {
+                return ContractTicker::Unlisted;
             }
-            Some(_) => {
-                tracing::info!(
-                    "Token contract on {platform} is CoinGecko coin {}, but ticker {symbol} already names another coin -- not tracked",
-                    coin.id
-                );
-                ContractTicker::Unlisted
+            let wanted = BTreeSet::from([ticker.clone()]);
+            match self.coingecko.coin_ids(&wanted).await.get(&ticker) {
+                Some(id) if *id == coin.id => return ContractTicker::Ticker(ticker),
+                Some(_) => continue,
+                None => {}
             }
-            None => ContractTicker::Undecided,
+            match self.yahoo.probe_quote(&ticker).await {
+                QuoteProbe::Quoted => {
+                    tracing::info!(
+                        "Token contract on {platform} is CoinGecko coin {}, but {} is a listed security -- not tracked",
+                        coin.id,
+                        safe(&ticker)
+                    );
+                    return ContractTicker::Unlisted;
+                }
+                QuoteProbe::Unavailable => return ContractTicker::Undecided,
+                QuoteProbe::UnknownSymbol => {}
+            }
+            if let Err(e) = self.coingecko.learn(&ticker, &coin.id, &coin.name).await {
+                tracing::warn!("Could not store crypto asset {}: {e}", safe(&ticker));
+                return ContractTicker::Undecided;
+            }
+            return match self.coingecko.coin_ids(&wanted).await.get(&ticker) {
+                Some(id) if *id == coin.id => {
+                    self.retry_after
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&ticker);
+                    self.cache
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&ticker);
+                    ContractTicker::Ticker(ticker)
+                }
+                // Learned by another coin meanwhile: decided on the next sync.
+                _ => ContractTicker::Undecided,
+            };
         }
+        tracing::info!(
+            "Token contract on {platform} is CoinGecko coin {}, but its tickers already name other coins -- not tracked",
+            coin.id
+        );
+        ContractTicker::Unlisted
     }
 
     /// refreshPrices (GET /api/prices): live prices, served from the cache when fresh, each

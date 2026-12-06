@@ -56,8 +56,9 @@ a CoinGecko outage never prunes a discovered holding.
 ## Trade-offs accepted
 
 - A new token is valued on the first sync only if CoinGecko answers; otherwise on a later one.
-- A token whose CoinGecko symbol is already taken in `crypto_asset` by another coin is not tracked
-  (a ticker prices one coin only).
+- A token whose CoinGecko symbol is already taken in `crypto_asset` by another coin (bridged
+  coins) is tracked as `SYMBOL.<network>`, a separate holding; a symbol Yahoo quotes as a security
+  is never learned, so such a token is not tracked.
 - A Blockscout outage on one network fails the whole EVM sync until it recovers (the last balance
   stays shown), the same rule as an RPC outage.
 - Balances beyond 28 significant digits lose their least significant digits.

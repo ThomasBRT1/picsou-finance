@@ -210,7 +210,11 @@ pub async fn fetch_balances(
             continue;
         }
         match by_symbol.iter_mut().find(|(s, _)| *s == balance.symbol) {
-            Some((_, amount)) => *amount += balance.amount,
+            Some((_, amount)) => {
+                *amount = amount
+                    .checked_add(balance.amount)
+                    .ok_or_else(|| out_of_range(&format!("EVM {} total", balance.symbol)))?;
+            }
             None => by_symbol.push((balance.symbol, balance.amount)),
         }
     }

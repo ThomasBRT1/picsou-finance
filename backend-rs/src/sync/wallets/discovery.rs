@@ -23,6 +23,8 @@ const MAX_EXPLORER_BYTES: usize = 4 * 1024 * 1024;
 const MAX_LOOKUPS_PER_SYNC: usize = 8;
 /// How long an unlisted contract stays unlisted before CoinGecko is asked again.
 const UNLISTED_RECHECK: chrono::Duration = chrono::Duration::days(7);
+const MAX_RETRIES: u32 = 2;
+const RETRY_BACKOFF: std::time::Duration = std::time::Duration::from_millis(200);
 /// Decimal keeps 28 significant digits; a larger raw balance loses its last digits.
 const MAX_DIGITS: usize = 28;
 
@@ -111,11 +113,21 @@ async fn fetch_reported(
             .sync_url(discovery.explorer_key)
             .trim_end_matches('/')
     );
-    let request = state.http.get(&url).header("Accept", "application/json");
-    let body = match rpc::send_capped(request, MAX_EXPLORER_BYTES).await {
-        Ok(Some(body)) => body,
-        Ok(None) => return Err(WalletError::rpc(format!("{context}: empty answer"))),
-        Err(e) => return Err(WalletError::rpc(format!("{context}: {}", e.0))),
+    // Transport failures are retried as the RPC calls are; an answer is never retried.
+    let mut attempt = 0;
+    let body = loop {
+        let request = state.http.get(&url).header("Accept", "application/json");
+        match rpc::send_capped(request, MAX_EXPLORER_BYTES).await {
+            Ok(Some(body)) => break body,
+            Ok(None) => return Err(WalletError::rpc(format!("{context}: empty answer"))),
+            Err(e) if attempt >= MAX_RETRIES => {
+                return Err(WalletError::rpc(format!("{context}: {}", e.0)));
+            }
+            Err(_) => {
+                tokio::time::sleep(RETRY_BACKOFF * 2u32.pow(attempt)).await;
+                attempt += 1;
+            }
+        }
     };
     let Some(items) = body.as_array() else {
         return Err(WalletError::rpc(format!(
