@@ -3,6 +3,7 @@
 
 mod bitcoin;
 mod bitcoin_keys;
+mod discovery;
 mod evm;
 mod prices;
 mod repo;
@@ -20,7 +21,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
 
-pub use self::prices::{NoLivePrices, WalletPrices};
+pub use self::prices::{NoLivePrices, TokenListing, WalletPrices};
 pub use self::response::AccountResponse;
 pub use self::service::{DEFAULT_LOGO_KEY, ResyncSummary, remove_wallet, resync_all};
 use crate::AppState;

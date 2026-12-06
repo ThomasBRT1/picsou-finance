@@ -220,6 +220,10 @@ column	dividend_source	refreshed_at	timestamptz
 column	dividend_source	status	varchar
 column	dividend_source	ticker	varchar
 column	dividend_source	updated_at	timestamptz
+column	evm_token_contract	checked_at	timestamptz
+column	evm_token_contract	contract	varchar
+column	evm_token_contract	network	varchar
+column	evm_token_contract	ticker	varchar
 column	family_member	avatar_color	varchar
 column	family_member	created_at	timestamptz
 column	family_member	display_name	varchar

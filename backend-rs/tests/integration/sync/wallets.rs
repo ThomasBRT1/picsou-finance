@@ -6,7 +6,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use chrono::NaiveDate;
 use http::StatusCode;
-use picsou::sync::wallets::{self, Chain, WalletPrices};
+use picsou::sync::wallets::{self, Chain, TokenListing, WalletPrices};
 use picsou::testing::{Client, TestApp};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
@@ -35,6 +35,35 @@ const NETWORKS: [(&str, &str); 7] = [
     ("EVM_AVALANCHE_RPC_URL", "avalanche"),
 ];
 
+/// The networks with token discovery: their Blockscout explorer variables.
+const EXPLORERS: [(&str, &str); 5] = [
+    ("EVM_ETHEREUM_EXPLORER_URL", "ethereum"),
+    ("EVM_POLYGON_EXPLORER_URL", "polygon"),
+    ("EVM_ARBITRUM_EXPLORER_URL", "arbitrum"),
+    ("EVM_OPTIMISM_EXPLORER_URL", "optimism"),
+    ("EVM_BASE_EXPLORER_URL", "base"),
+];
+
+/// Every explorer reports no token unless a test mounts one at a higher priority.
+async fn explorers_report_nothing(chain: &MockServer) {
+    Mock::given(method("GET"))
+        .and(path_regex("^/explorer/"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .with_priority(10)
+        .mount(chain)
+        .await;
+}
+
+fn with_explorers(
+    mut builder: picsou::testing::TestAppBuilder,
+    chain: &MockServer,
+) -> picsou::testing::TestAppBuilder {
+    for (key, name) in EXPLORERS {
+        builder = builder.env(key, format!("{}/explorer/{name}", chain.uri()));
+    }
+    builder
+}
+
 fn num(text: &str) -> Value {
     serde_json::from_str(text).expect("number literal")
 }
@@ -56,6 +85,39 @@ impl WalletPrices for FixedPrices {
             .iter()
             .filter_map(|t| self.0.get(t).map(|p| (t.clone(), *p)))
             .collect()
+    }
+}
+
+/// FixedPrices that also answers token listings by lower-cased contract (Undecided otherwise),
+/// counting the contracts it was asked about.
+struct ListingPrices {
+    prices: HashMap<String, Decimal>,
+    listings: HashMap<String, TokenListing>,
+    asked: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+}
+
+#[async_trait]
+impl WalletPrices for ListingPrices {
+    async fn refresh_prices(
+        &self,
+        tickers: &BTreeSet<String>,
+        _today: NaiveDate,
+    ) -> HashMap<String, Decimal> {
+        tickers
+            .iter()
+            .filter_map(|t| self.prices.get(t).map(|p| (t.clone(), *p)))
+            .collect()
+    }
+
+    async fn identify_token(&self, platform: &str, contract: &str) -> TokenListing {
+        self.asked
+            .lock()
+            .unwrap()
+            .push((platform.to_owned(), contract.to_owned()));
+        self.listings
+            .get(contract)
+            .cloned()
+            .unwrap_or(TokenListing::Undecided)
     }
 }
 
@@ -83,7 +145,8 @@ impl Harness {
         for (key, name) in NETWORKS {
             builder = builder.env(key, format!("{}/evm/{name}", chain.uri()));
         }
-        let app = builder.spawn().await;
+        explorers_report_nothing(&chain).await;
+        let app = with_explorers(builder, &chain).spawn().await;
         let (_, member_id) = app.create_member("alex", "password-1234").await;
         let client = app.login("alex", "password-1234").await;
         Self {
@@ -104,6 +167,60 @@ impl Harness {
             .sync
             .wallets
             .set_prices(Arc::new(FixedPrices(prices)));
+    }
+
+    /// prices, plus token listings by contract; returns the (platform, contract) lookups made.
+    fn listings(
+        &self,
+        prices: &[(&str, &str)],
+        listings: &[(&str, TokenListing)],
+    ) -> Arc<std::sync::Mutex<Vec<(String, String)>>> {
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        self.app
+            .state
+            .sync
+            .wallets
+            .set_prices(Arc::new(ListingPrices {
+                prices: prices
+                    .iter()
+                    .map(|(t, p)| ((*t).to_owned(), d(p)))
+                    .collect(),
+                listings: listings
+                    .iter()
+                    .map(|(c, l)| (c.to_ascii_lowercase(), l.clone()))
+                    .collect(),
+                asked: asked.clone(),
+            }));
+        asked
+    }
+
+    /// The explorer of `network` reports these ERC-20 balances (contract, decimals, raw value).
+    async fn explorer(&self, network: &str, tokens: &[(&str, u32, &str)]) {
+        let items: Vec<Value> = tokens
+            .iter()
+            .map(|(contract, decimals, value)| {
+                json!({
+                    "token": {"address_hash": contract, "decimals": decimals.to_string(),
+                              "type": "ERC-20", "exchange_rate": null},
+                    "value": value,
+                })
+            })
+            .collect();
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/explorer/{network}/api/v2/addresses/{EVM_ADDRESS}/token-balances"
+            )))
+            .respond_with(ResponseTemplate::new(200).set_body_json(Value::Array(items)))
+            .with_priority(1)
+            .mount(&self.chain)
+            .await;
+    }
+
+    async fn sync(&self, wallet: i64) -> picsou::testing::Response {
+        self.client
+            .post(&format!("/api/crypto/wallet/{wallet}/sync"))
+            .send()
+            .await
     }
 
     async fn add(
@@ -163,6 +280,7 @@ impl Harness {
     /// Every EVM network answers: the given natives (wei, hex) and tokens (contract, raw hex),
     /// zero for everything else.
     async fn evm(&self, natives: &[(&str, &str)], tokens: &[(&str, &str, &str)]) {
+        explorers_report_nothing(&self.chain).await;
         for (network, wei) in natives {
             Mock::given(method("POST"))
                 .and(path(format!("/evm/{network}")))
@@ -435,6 +553,204 @@ async fn a_token_no_longer_held_is_pruned() {
         .await;
     assert_eq!(response.status, StatusCode::OK);
     assert_eq!(h.holdings(id).await, vec![("ETH".into(), d("1"))]);
+}
+
+const LISTED_TOKEN: &str = "0x1111111111111111111111111111111111111111";
+const SPAM_TOKEN: &str = "0x2222222222222222222222222222222222222222";
+
+#[tokio::test]
+async fn discovered_tokens_count_only_when_listed_and_spam_is_left_out() {
+    let h = Harness::new().await;
+    h.evm(&[("ethereum", &wei(1_000_000_000_000_000_000))], &[])
+        .await;
+    h.explorer(
+        "base",
+        &[
+            (LISTED_TOKEN, 18, "2500000000000000000"),
+            (SPAM_TOKEN, 18, "1000000000000000000000000"),
+        ],
+    )
+    .await;
+    let asked = h.listings(
+        &[("ETH", "2000"), ("PICS", "4")],
+        &[
+            (LISTED_TOKEN, TokenListing::Listed("PICS".into())),
+            (SPAM_TOKEN, TokenListing::Unlisted),
+        ],
+    );
+
+    let response = h.add("EVM", EVM_ADDRESS, None).await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let id = response.json()["id"].as_i64().unwrap();
+    assert_eq!(response.json()["currentBalance"], num("2010.00"));
+    assert_eq!(
+        h.holdings(id).await,
+        vec![("ETH".into(), d("1")), ("PICS".into(), d("2.5"))]
+    );
+    let mut lookups = asked.lock().unwrap().clone();
+    lookups.sort();
+    assert_eq!(
+        lookups,
+        vec![
+            ("base".to_owned(), LISTED_TOKEN.to_owned()),
+            ("base".to_owned(), SPAM_TOKEN.to_owned()),
+        ]
+    );
+
+    // Both verdicts are remembered: the next sync asks nothing.
+    let wallet = h.wallets().await[0]["id"].as_i64().unwrap();
+    asked.lock().unwrap().clear();
+    assert_eq!(h.sync(wallet).await.status, StatusCode::OK);
+    assert!(asked.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_listed_token_survives_a_listing_outage_and_an_undecided_one_is_asked_again() {
+    let h = Harness::new().await;
+    h.evm(&[("ethereum", &wei(1_000_000_000_000_000_000))], &[])
+        .await;
+    h.explorer(
+        "polygon",
+        &[(LISTED_TOKEN, 6, "7000000"), (SPAM_TOKEN, 6, "1000000")],
+    )
+    .await;
+    let asked = h.listings(
+        &[("ETH", "2000"), ("PICS", "1")],
+        &[(LISTED_TOKEN, TokenListing::Listed("PICS".into()))],
+    );
+    let id = h.add("EVM", EVM_ADDRESS, None).await.json()["id"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(asked.lock().unwrap().len(), 2, "the undecided one too");
+    let wallet = h.wallets().await[0]["id"].as_i64().unwrap();
+
+    // CoinGecko unreachable: nothing listed, nothing decided.
+    let asked = h.listings(&[("ETH", "2000"), ("PICS", "1")], &[]);
+    let response = h.sync(wallet).await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert_eq!(
+        h.holdings(id).await,
+        vec![("ETH".into(), d("1")), ("PICS".into(), d("7"))]
+    );
+    assert_eq!(
+        *asked.lock().unwrap(),
+        vec![("polygon-pos".to_owned(), SPAM_TOKEN.to_owned())],
+        "only the undecided contract is asked again"
+    );
+}
+
+#[tokio::test]
+async fn a_curated_token_reported_by_the_explorer_is_not_counted_twice() {
+    let h = Harness::new().await;
+    h.evm(
+        &[("ethereum", &wei(1_000_000_000_000_000_000))],
+        &[("ethereum", USDC_ETH, "0x2faf080")],
+    )
+    .await;
+    h.explorer("ethereum", &[(USDC_ETH, 6, "50000000")]).await;
+    let asked = h.listings(&[("ETH", "2000"), ("USDC", "1")], &[]);
+    let id = h.add("EVM", EVM_ADDRESS, None).await.json()["id"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(
+        h.holdings(id).await,
+        vec![("ETH".into(), d("1")), ("USDC".into(), d("50"))]
+    );
+    assert!(asked.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_explorer_outage_fails_the_evm_sync_instead_of_dropping_tokens() {
+    let h = Harness::new().await;
+    h.evm(&[("ethereum", &wei(1_000_000_000_000_000_000))], &[])
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex("^/explorer/arbitrum/"))
+        .respond_with(ResponseTemplate::new(503))
+        .with_priority(1)
+        .mount(&h.chain)
+        .await;
+    h.prices(&[("ETH", "2000")]);
+    let response = h.add("EVM", EVM_ADDRESS, None).await;
+    assert_eq!(response.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(response.json()["detail"], sync_failed("EVM"));
+    assert_eq!(h.account_count().await, 0);
+}
+
+#[tokio::test]
+async fn coingecko_lists_a_discovered_contract_and_prices_it() {
+    let chain = MockServer::start().await;
+    let coingecko = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(format!("/coins/ethereum/contract/{LISTED_TOKEN}")))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(
+                json!({"id": "picsou-coin", "symbol": "pics", "name": "Picsou Coin"}),
+            ),
+        )
+        .mount(&coingecko)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/coins/ethereum/contract/{SPAM_TOKEN}")))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({"error": "coin not found"})))
+        .mount(&coingecko)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/simple/price"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"picsou-coin": {"eur": 2}, "ethereum": {"eur": 2000}})),
+        )
+        .mount(&coingecko)
+        .await;
+    let mut builder = TestApp::builder()
+        .with_admin()
+        .env("COINGECKO_BASE_URL", coingecko.uri());
+    for (key, name) in NETWORKS {
+        builder = builder.env(key, format!("{}/evm/{name}", chain.uri()));
+    }
+    let app = with_explorers(builder, &chain).spawn().await;
+    app.create_member("alex", "password-1234").await;
+    let client = app.login("alex", "password-1234").await;
+    let h = Harness {
+        app,
+        chain,
+        client,
+        member_id: 0,
+    };
+    h.evm(&[], &[]).await;
+    h.explorer(
+        "ethereum",
+        &[
+            (LISTED_TOKEN, 18, "3000000000000000000"),
+            (SPAM_TOKEN, 0, "500"),
+        ],
+    )
+    .await;
+
+    let response = h.add("EVM", EVM_ADDRESS, None).await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let id = response.json()["id"].as_i64().unwrap();
+    assert_eq!(h.holdings(id).await, vec![("PICS".into(), d("3"))]);
+    assert_eq!(response.json()["currentBalance"], num("6.00"));
+    let learned: Option<String> =
+        picsou::db::query_scalar("SELECT coingecko_id FROM crypto_asset WHERE ticker = 'PICS'")
+            .fetch_optional(&h.app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(learned.as_deref(), Some("picsou-coin"));
+    let spam: Vec<(String, Option<String>)> =
+        picsou::db::query_as("SELECT contract, ticker FROM evm_token_contract ORDER BY contract")
+            .fetch_all(&h.app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(
+        spam,
+        vec![
+            (LISTED_TOKEN.to_owned(), Some("PICS".to_owned())),
+            (SPAM_TOKEN.to_owned(), None),
+        ]
+    );
 }
 
 async fn solana(h: &Harness, token_accounts: Value) {
@@ -973,7 +1289,8 @@ async fn wallet_add_and_sync_with_live_price_service_do_not_deadlock_sqlite() {
     for (key, name) in NETWORKS {
         builder = builder.env(key, format!("{}/evm/{name}", chain.uri()));
     }
-    let app = builder.spawn().await;
+    explorers_report_nothing(&chain).await;
+    let app = with_explorers(builder, &chain).spawn().await;
     let (_, _member_id) = app.create_member("alex", "password-1234").await;
     let client = app.login("alex", "password-1234").await;
 

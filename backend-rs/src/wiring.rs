@@ -45,7 +45,7 @@ use crate::market::boursorama::Boursorama;
 use crate::market::coingecko::CoinGecko;
 use crate::market::justetf::{DistributionPolicy, JustEtf, Replication, proxy_isin_for_index};
 use crate::market::openfigi::OpenFigi;
-use crate::market::prices::PriceService;
+use crate::market::prices::{ContractTicker, PriceService};
 use crate::market::yahoo::YahooFinance;
 use crate::sync::enable_banking::hooks::{
     AccountResponses as EbAccountResponses, RecurringDetection,
@@ -62,7 +62,7 @@ use crate::sync::louve::scpi::{
 };
 use crate::sync::member_sync::{NoSidecarSessions, SidecarSources};
 use crate::sync::simplefin::AccountResponses as SimplefinAccountResponses;
-use crate::sync::wallets::WalletPrices;
+use crate::sync::wallets::{TokenListing, WalletPrices};
 use crate::sync::wise::AccountView as WiseAccountView;
 use crate::transfer::IsinResolver as TransferIsinResolver;
 use crate::wealth::history::{
@@ -1421,6 +1421,14 @@ impl WalletPrices for MarketWalletPrices {
         _today: NaiveDate,
     ) -> HashMap<String, Decimal> {
         self.0.refresh_prices(tickers).await
+    }
+
+    async fn identify_token(&self, platform: &str, contract: &str) -> TokenListing {
+        match self.0.identify_contract(platform, contract).await {
+            ContractTicker::Ticker(ticker) => TokenListing::Listed(ticker),
+            ContractTicker::Unlisted => TokenListing::Unlisted,
+            ContractTicker::Undecided => TokenListing::Undecided,
+        }
     }
 }
 

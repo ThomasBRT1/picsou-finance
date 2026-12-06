@@ -560,6 +560,32 @@ pub const SYNC_URLS: &[(&str, &str, &str)] = &[
         "EVM_AVALANCHE_RPC_URL",
         "https://avalanche-c-chain-rpc.publicnode.com",
     ),
+    // Blockscout explorers: token discovery for the EVM wallet (keyless, public).
+    (
+        "evm-ethereum-explorer",
+        "EVM_ETHEREUM_EXPLORER_URL",
+        "https://eth.blockscout.com",
+    ),
+    (
+        "evm-polygon-explorer",
+        "EVM_POLYGON_EXPLORER_URL",
+        "https://polygon.blockscout.com",
+    ),
+    (
+        "evm-arbitrum-explorer",
+        "EVM_ARBITRUM_EXPLORER_URL",
+        "https://arbitrum.blockscout.com",
+    ),
+    (
+        "evm-optimism-explorer",
+        "EVM_OPTIMISM_EXPLORER_URL",
+        "https://optimism.blockscout.com",
+    ),
+    (
+        "evm-base-explorer",
+        "EVM_BASE_EXPLORER_URL",
+        "https://base.blockscout.com",
+    ),
 ];
 
 /// Upstream bank URLs for native in-process sidecars; overridable so tests point them at wiremock.

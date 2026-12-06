@@ -9,6 +9,7 @@ use futures::future::{join_all, try_join_all};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 
+use super::discovery::{self, Discovery};
 use super::rpc::{self, WalletBalance, WalletError, as_text};
 use crate::AppState;
 
@@ -31,6 +32,8 @@ struct EvmNetwork {
     /// The config.sync_url name of its RPC endpoint.
     url_key: &'static str,
     tokens: &'static [Erc20Token],
+    /// Where held tokens beyond the curated ones are discovered; None reads the curated only.
+    discovery: Option<Discovery>,
 }
 
 const fn token(contract: &'static str, symbol: &'static str, decimals: u32) -> Erc20Token {
@@ -41,8 +44,9 @@ const fn token(contract: &'static str, symbol: &'static str, decimals: u32) -> E
     }
 }
 
-/// Curated tokens only: ones the price service can price, at contracts verified by hand. BSC
-/// stablecoins use 18 decimals, unlike the 6-decimal versions elsewhere.
+/// Curated tokens: ones the price service can price, at contracts verified by hand, read over RPC
+/// on every network. BSC stablecoins use 18 decimals, unlike the 6-decimal versions elsewhere.
+/// Networks with a keyless Blockscout explorer also discover every other listed token held.
 const NETWORKS: &[EvmNetwork] = &[
     EvmNetwork {
         display_name: "Ethereum",
@@ -53,6 +57,10 @@ const NETWORKS: &[EvmNetwork] = &[
             token("0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", "USDC", 6),
             token("0x6B175474E89094C44Da98b954EedeAC495271d0F", "DAI", 18),
         ],
+        discovery: Some(Discovery {
+            explorer_key: "evm-ethereum-explorer",
+            platform: "ethereum",
+        }),
     },
     EvmNetwork {
         display_name: "BNB Chain",
@@ -62,6 +70,7 @@ const NETWORKS: &[EvmNetwork] = &[
             token("0x55d398326f99059fF775485246999027B3197955", "USDT", 18),
             token("0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d", "USDC", 18),
         ],
+        discovery: None,
     },
     EvmNetwork {
         display_name: "Polygon",
@@ -71,6 +80,10 @@ const NETWORKS: &[EvmNetwork] = &[
             token("0xc2132D05D31c914a87C6611C10748AEb04B58e8F", "USDT", 6),
             token("0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359", "USDC", 6),
         ],
+        discovery: Some(Discovery {
+            explorer_key: "evm-polygon-explorer",
+            platform: "polygon-pos",
+        }),
     },
     EvmNetwork {
         display_name: "Arbitrum",
@@ -80,6 +93,10 @@ const NETWORKS: &[EvmNetwork] = &[
             token("0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9", "USDT", 6),
             token("0xaf88d065e77c8cC2239327C5EDb3A432268e5831", "USDC", 6),
         ],
+        discovery: Some(Discovery {
+            explorer_key: "evm-arbitrum-explorer",
+            platform: "arbitrum-one",
+        }),
     },
     EvmNetwork {
         display_name: "Optimism",
@@ -89,6 +106,10 @@ const NETWORKS: &[EvmNetwork] = &[
             token("0x94b008aA00579c1307B0EF2c499aD98a8ce58e58", "USDT", 6),
             token("0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85", "USDC", 6),
         ],
+        discovery: Some(Discovery {
+            explorer_key: "evm-optimism-explorer",
+            platform: "optimistic-ethereum",
+        }),
     },
     EvmNetwork {
         display_name: "Base",
@@ -99,6 +120,10 @@ const NETWORKS: &[EvmNetwork] = &[
             "USDC",
             6,
         )],
+        discovery: Some(Discovery {
+            explorer_key: "evm-base-explorer",
+            platform: "base",
+        }),
     },
     EvmNetwork {
         display_name: "Avalanche C-Chain",
@@ -108,6 +133,7 @@ const NETWORKS: &[EvmNetwork] = &[
             token("0x9702230A8Ea53601f5cD2dc00fDBc13d4dF4A8c7", "USDT", 6),
             token("0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E", "USDC", 6),
         ],
+        discovery: None,
     },
 ];
 
@@ -207,6 +233,13 @@ async fn fetch_network(
             .map(|t| fetch_token(state, url, net, t, address)),
     )
     .await;
+    let discovered = match &net.discovery {
+        Some(d) => {
+            let known: Vec<&str> = net.tokens.iter().map(|t| t.contract).collect();
+            discovery::discover(state, net.url_key, net.display_name, d, &known, address).await?
+        }
+        None => Vec::new(),
+    };
     let mut balances = vec![native];
     let mut failures = 0;
     for (token, outcome) in net.tokens.iter().zip(tokens) {
@@ -230,6 +263,7 @@ async fn fetch_network(
             net.tokens.len()
         );
     }
+    balances.extend(discovered);
     Ok(balances)
 }
 

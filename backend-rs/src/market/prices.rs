@@ -18,7 +18,7 @@ use rust_decimal::Decimal;
 use futures::stream::{self, StreamExt};
 use tokio::sync::watch;
 
-use super::coingecko::CoinGecko;
+use super::coingecko::{CoinGecko, ContractListing};
 use super::isin_prices::{IsinPriceService, IsinQuote};
 use super::metals::{self, PreciousMetals};
 use super::yahoo::{QuoteProbe, YahooFinance};
@@ -83,6 +83,17 @@ impl Drop for FlightGuard<'_> {
             let _ = tx.send(FlightState::Cancelled);
         }
     }
+}
+
+/// Outcome of identify_contract.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContractTicker {
+    /// The upper-cased registry ticker that prices it.
+    Ticker(String),
+    /// CoinGecko does not list it (or its ticker is taken): not tracked.
+    Unlisted,
+    /// CoinGecko could not be asked: decide on a later sync.
+    Undecided,
 }
 
 pub struct PriceService {
@@ -375,6 +386,43 @@ impl PriceService {
                         .insert(ticker, now + UNDECIDED_RETRY);
                 }
             }
+        }
+    }
+
+    /// The registry ticker of the coin CoinGecko lists at a token contract, learned on first
+    /// sight. A contract whose symbol the registry already maps to another coin is `Unlisted`: a
+    /// ticker prices one coin only, so the token would otherwise take a stranger's price.
+    pub async fn identify_contract(&self, platform: &str, contract: &str) -> ContractTicker {
+        let (coin, symbol) = match self.coingecko.coin_by_contract(platform, contract).await {
+            ContractListing::Listed { coin, symbol } => (coin, symbol),
+            ContractListing::Unlisted => return ContractTicker::Unlisted,
+            ContractListing::Undecided => return ContractTicker::Undecided,
+        };
+        if let Err(e) = self.coingecko.learn(&symbol, &coin.id, &coin.name).await {
+            tracing::warn!("Could not store crypto asset {symbol}: {e}");
+            return ContractTicker::Undecided;
+        }
+        let wanted = BTreeSet::from([symbol.clone()]);
+        match self.coingecko.coin_ids(&wanted).await.get(&symbol) {
+            Some(id) if *id == coin.id => {
+                self.retry_after
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&symbol);
+                self.cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&symbol);
+                ContractTicker::Ticker(symbol)
+            }
+            Some(_) => {
+                tracing::info!(
+                    "Token contract on {platform} is CoinGecko coin {}, but ticker {symbol} already names another coin -- not tracked",
+                    coin.id
+                );
+                ContractTicker::Unlisted
+            }
+            None => ContractTicker::Undecided,
         }
     }
 

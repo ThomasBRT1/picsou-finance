@@ -46,6 +46,20 @@ pub struct Resolution {
     pub answered: bool,
 }
 
+/// Outcome of coin_by_contract.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContractListing {
+    Listed { coin: Coin, symbol: String },
+    Unlisted,
+    Undecided,
+}
+
+fn is_contract_address(contract: &str) -> bool {
+    contract.len() == 42
+        && contract.starts_with("0x")
+        && contract[2..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 #[derive(Debug)]
 struct MarketEntry {
     id: Option<String>,
@@ -441,6 +455,49 @@ impl CoinGecko {
         }
     }
 
+    /// The coin CoinGecko lists at a token contract on one platform (its asset-platform id, as
+    /// `ethereum` or `polygon-pos`). A 404 is `Unlisted`, the spam-token case; a cooldown, an
+    /// outage or an unreadable answer is `Undecided`, so nothing is remembered from it.
+    pub async fn coin_by_contract(&self, platform: &str, contract: &str) -> ContractListing {
+        if self.cooldown.active() {
+            return ContractListing::Undecided;
+        }
+        let contract = contract.to_ascii_lowercase();
+        if !is_contract_address(&contract)
+            || !platform
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b == b'-')
+        {
+            return ContractListing::Undecided;
+        }
+        let url = format!("{}/coins/{platform}/contract/{contract}", self.base_url);
+        match self.get(&url, TIMEOUT, "contract lookup").await {
+            Fetched::NotFound => ContractListing::Unlisted,
+            Fetched::Failed => ContractListing::Undecided,
+            Fetched::Body(body) => {
+                let text = |key: &str| {
+                    body.get(key)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                        .map(str::to_owned)
+                };
+                match (text("id"), text("symbol"), text("name")) {
+                    (Some(id), Some(symbol), Some(name)) => ContractListing::Listed {
+                        coin: Coin { id, name },
+                        symbol: symbol.to_uppercase(),
+                    },
+                    _ => {
+                        tracing::warn!(
+                            "CoinGecko contract lookup answered without an id or symbol"
+                        );
+                        ContractListing::Undecided
+                    }
+                }
+            }
+        }
+    }
+
     async fn resolve_group(
         &self,
         group: &[String],
@@ -519,6 +576,17 @@ impl CoinGecko {
     }
 
     async fn get_json(&self, url: &str, timeout: Duration, operation: &str) -> Option<Value> {
+        match self.get(url, timeout, operation).await {
+            Fetched::Body(body) => Some(body),
+            Fetched::NotFound => {
+                tracing::warn!("CoinGecko {operation} answered 404 Not Found");
+                None
+            }
+            Fetched::Failed => None,
+        }
+    }
+
+    async fn get(&self, url: &str, timeout: Duration, operation: &str) -> Fetched {
         let mut req = self
             .http
             .get(url)
@@ -536,7 +604,7 @@ impl CoinGecko {
             Ok(r) => r,
             Err(e) => {
                 tracing::warn!("CoinGecko {operation} failed: {}", transport_message(&e));
-                return None;
+                return Fetched::Failed;
             }
         };
         if response.status().as_u16() == 429 {
@@ -546,20 +614,29 @@ impl CoinGecko {
                 .and_then(|v| v.to_str().ok());
             self.cooldown.arm(retry_after);
             tracing::warn!("CoinGecko rate limit hit on {operation} -- cooling down");
-            return None;
+            return Fetched::Failed;
+        }
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Fetched::NotFound;
         }
         if !response.status().is_success() {
             tracing::warn!("CoinGecko {operation} answered {}", response.status());
-            return None;
+            return Fetched::Failed;
         }
         match response.json::<Value>().await {
-            Ok(v) => Some(v),
+            Ok(v) => Fetched::Body(v),
             Err(_) => {
                 tracing::warn!("CoinGecko returned an unreadable body for {operation}");
-                None
+                Fetched::Failed
             }
         }
     }
+}
+
+enum Fetched {
+    Body(Value),
+    NotFound,
+    Failed,
 }
 
 fn parse_market_entries(body: &Value) -> Vec<MarketEntry> {

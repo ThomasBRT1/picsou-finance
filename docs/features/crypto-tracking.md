@@ -185,7 +185,9 @@ The adapter scans each chain until `GAP_LIMIT` (20) consecutive unused addresses
 
 For each network it calls `eth_getBalance` for the native coin (wei→coin, 18 decimals on all these chains) and one `eth_call` `balanceOf(address)` per curated ERC-20/BEP-20 token. `eth_getBalance`/`eth_call` are byte-identical across EVM chains — only the RPC URL, native symbol and token list differ. The networks are queried **concurrently** (a reactive `Flux` fan-out, not a sequential loop), each call bounded by a 10s timeout and a small backoff retry, so total latency is roughly the slowest chain rather than the sum of ~20 calls. The raw transport is a thin `EvmRpc` seam (`(rpcUrl, request) → Mono<JsonNode>`); the adapter layers timeout, retry, error-classification and envelope validation around it, which also lets tests stub it by request content.
 
-Balances are **aggregated by symbol** before returning: ETH held on Ethereum + Arbitrum + Optimism + Base rolls into one `ETH` entry, and a stablecoin held on two chains sums into one — which also keeps `WalletSyncService`'s per-ticker holding upsert (unique on `account_id, ticker`) collision-free. Token coverage is a **curated** contract list per network (only tokens `PriceService` can price and whose contract is verified), mirroring Solana's `KNOWN_MINTS` — full auto-discovery would need an API-key explorer (see the ADR).
+Balances are **aggregated by symbol** before returning: ETH held on Ethereum + Arbitrum + Optimism + Base rolls into one `ETH` entry, and a stablecoin held on two chains sums into one — which also keeps `WalletSyncService`'s per-ticker holding upsert (unique on `account_id, ticker`) collision-free. Token coverage is a **curated** contract list per network (only tokens `PriceService` can price and whose contract is verified), mirroring Solana's `KNOWN_MINTS`.
+
+**Token discovery** (`backend-rs/src/sync/wallets/discovery.rs`, [ADR](../decisions/2026-12-06-evm-token-discovery.md)): on Ethereum, Polygon, Arbitrum, Optimism and Base, the adapter also asks the network's public Blockscout explorer (`/api/v2/addresses/{address}/token-balances`, keyless, `EVM_*_EXPLORER_URL`) for every ERC-20 held. Curated contracts are skipped (already read over RPC). Every other contract counts only when CoinGecko lists that exact contract (`/coins/{platform}/contract/{contract}`): its symbol is learned into `crypto_asset` and becomes the holding's ticker. Airdropped spam and clones are never listed, so they never reach the wallet, whatever symbol they carry. The verdict per `(network, contract)` lives in `evm_token_contract`: listed forever (a CoinGecko outage never prunes a discovered holding), unlisted for 7 days, undecided (rate limit, outage) not stored. At most 8 new contracts per network are asked per sync, those the explorer has a market rate for first; the rest wait for the next sync. An explorer failure fails the sync (422, last balance kept). A contract whose CoinGecko symbol already names another coin in `crypto_asset` is not tracked. Raw balances beyond 28 digits drop their least significant digits.
 
 ### Solana wallet adapter
 
@@ -210,6 +212,7 @@ The on-chain adapters (EVM, Solana) validate the JSON-RPC envelope through `Json
 - `frontend/src/components/shared/PositionsByProduct.tsx` -- Spot / Staking / Lending sections on the account page
 - `backend-rs/src/sync/wallets/bitcoin.rs` -- Blockstream Esplora, BIP32 key derivation
 - `backend-rs/src/sync/wallets/evm.rs` -- EVM multichain fan-out (native + curated ERC-20 across all enabled networks), keyless PublicNode RPCs
+- `backend-rs/src/sync/wallets/discovery.rs` -- EVM token discovery: Blockscout token list, CoinGecko listing by contract, `evm_token_contract` verdict cache
 - `backend-rs/src/sync/wallets/solana.rs` -- Solana mainnet RPC
 - `backend-rs/src/sync/wallets/rpc.rs` -- JSON-RPC envelope validation shared by the wallet adapters
 - `WalletRpcException.java` -- thrown on a JSON-RPC error/missing result
@@ -277,6 +280,7 @@ Upsert Account (type=CRYPTO, no ticker)
 | Blockstream Esplora (public) | Free, no API key needed, reliable | Run own Electrum server (too much for self-hosted) |
 | EVM multichain fan-out over keyless RPC | One `0x` address = many chains; `eth_getBalance`/`eth_call` are identical across EVM chains, so one adapter covers all with no API key | Per-chain wallet entries (re-typed address); Etherscan/BscScan API-key explorer (breaks keyless convention) — see ADR |
 | Curated ERC-20 contract list per chain | Only tokens `PriceService` can price and whose contract is verified; keyless `balanceOf` needs the contract up front | Auto-discover every token via an indexer/explorer (needs API key + rate limits) |
+| Token discovery via keyless Blockscout, CoinGecko-listed contracts only | Every held token without curation; the contract match keeps spam clones out | Etherscan V2 (API key); `eth_getLogs` scan (range caps); trusting explorer symbols (spam clones) — see ADR |
 | GAP_LIMIT=20 | BIP44 standard; covers the vast majority of HD wallets | Custom gap limit (not configurable, hardcoded) |
 
 ## Gotchas / Pitfalls

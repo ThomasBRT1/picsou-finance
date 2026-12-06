@@ -79,13 +79,21 @@ pub struct CallError(pub String);
 /// Sends the request and parses the body; an empty body is None, as WebClient's bodyToMono
 /// completes empty.
 pub async fn send(request: reqwest::RequestBuilder) -> Result<Option<Value>, CallError> {
+    send_capped(request, MAX_RESPONSE_BYTES).await
+}
+
+/// send with its own body cap, for an answer that lists many items at once.
+pub async fn send_capped(
+    request: reqwest::RequestBuilder,
+    max_bytes: usize,
+) -> Result<Option<Value>, CallError> {
     let response = request
         .timeout(CALL_TIMEOUT)
         .send()
         .await
         .and_then(reqwest::Response::error_for_status)
         .map_err(|e| CallError(without_url(&e)))?;
-    let body = read_capped_bytes(response, MAX_RESPONSE_BYTES)
+    let body = read_capped_bytes(response, max_bytes)
         .await
         .map_err(|e| match e {
             ReadBodyError::Transport(err) => CallError(without_url(&err)),

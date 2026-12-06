@@ -15,6 +15,24 @@ pub trait WalletPrices: Send + Sync {
         tickers: &BTreeSet<String>,
         today: NaiveDate,
     ) -> HashMap<String, Decimal>;
+
+    /// The ticker of the coin listed at an ERC-20 contract on a CoinGecko asset platform
+    /// (`ethereum`, `polygon-pos`...), registering it for pricing. Without a listing source
+    /// nothing is decided.
+    async fn identify_token(&self, _platform: &str, _contract: &str) -> TokenListing {
+        TokenListing::Undecided
+    }
+}
+
+/// Whether a discovered token contract is a coin worth tracking.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TokenListing {
+    /// A listed coin, priced under this upper-cased ticker.
+    Listed(String),
+    /// Not listed (spam, airdropped dust, a clone): never tracked.
+    Unlisted,
+    /// The listing source could not be asked: decided on a later sync.
+    Undecided,
 }
 
 /// refreshPrices with every provider unreachable and an empty cache: only EUR has a price.

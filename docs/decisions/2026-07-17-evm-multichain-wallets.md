@@ -36,7 +36,7 @@ The decisive fact is that an EVM address is *physically* one thing across many c
 
 ## Trade-offs accepted
 
-- **No automatic token discovery.** Only curated ERC-20/BEP-20 contracts are tracked; a token not in the registry is invisible until added. Full discovery is deferred to a possible future Etherscan-backed provider.
+- **No automatic token discovery.** Only curated ERC-20/BEP-20 contracts are tracked; a token not in the registry is invisible until added. Full discovery is deferred to a possible future Etherscan-backed provider. *(Since 2026-12-06: discovered through keyless Blockscout on five networks, see [EVM token discovery](./2026-12-06-evm-token-discovery.md).)*
 - **Fan-out RPC cost.** A sync makes ~7 networks × (1 native + a few token calls). These run **concurrently** (reactive `Flux` fan-out, per-call timeout + small retry), so wall-clock is roughly the slowest chain, not the sum — but it is still many more calls than the old single-chain path.
 - **All-or-nothing on native failure.** Any one chain's native probe failing aborts the whole sync (see Consequences). This trades availability for correctness: with 7 chains a single blip fails the sync more often than the old single-chain path, but retries absorb transient blips and a failed sync safely retains the last balance rather than under-reporting.
 - **Fixed network set.** The enabled EVM networks are hardcoded (extensible by a registry row); per-user enable/disable is out of scope for now.
