@@ -26,6 +26,7 @@ const FRAMEWORK_ROUTES: &[(&str, &str)] = &[
     ("POST", "/mcp"),
     ("DELETE", "/mcp"),
     ("POST", "/mcp/message"),
+    ("POST", "/mcp/hooks/transactions"),
     // Desktop-only local endpoints (return 404 unless APP_DESKTOP_MODE=true; loopback-only).
     ("POST", "/api/setup/desktop-quick-start"),
     ("GET", "/api/auth/desktop-bootstrap"),
@@ -44,6 +45,11 @@ const FRAMEWORK_ROUTES: &[(&str, &str)] = &[
     ("POST", "/api/revolut/webview/cancel/{}"),
     // Additive Rust endpoints (not in Java).
     ("POST", "/api/admin/settings/ai/models"),
+    ("GET", "/api/accounts/deleted"),
+    ("GET", "/api/accounts/holdings"),
+    ("POST", "/api/accounts/{}/restore"),
+    ("PUT", "/api/admin/settings/sync-schedule"),
+    ("PUT", "/api/accounts/{}/pinned"),
 ];
 
 /// Spring and axum share the {name} syntax; a regex constraint ({id:\d+}) and the variable name

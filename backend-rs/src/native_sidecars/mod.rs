@@ -166,12 +166,19 @@ impl NativeSidecars {
         );
         registry.register(
             "cic-auth",
-            Arc::new(cic::NativeCic::with_base_url(
+            Arc::new(cic::NativeCic::with_base_urls(
                 config.native_sidecar_url("cic"),
+                config.native_sidecar_url("credit-mutuel"),
             )),
         );
         registry.register("natixis-auth", Arc::new(natixis::NativeNatixis::new()));
-        registry.register("bourso-auth", Arc::new(bourso::NativeBourso::new()));
+        registry.register(
+            "bourso-auth",
+            Arc::new(bourso::NativeBourso::with_config(bourso::BoursoConfig {
+                zone: config.timezone,
+                ..bourso::BoursoConfig::default()
+            })),
+        );
         registry
     }
 

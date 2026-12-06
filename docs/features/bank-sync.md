@@ -9,7 +9,7 @@
 
 ## Context
 
-Picsou syncs bank accounts from Enable Banking's ~29-country EEA coverage — bank search and connection are not restricted to France (see [Country selection](#country-selection)), though France remains the default/primary market. In 1.0.0 the active provider is Enable Banking (PSD2, open banking). A second provider — Powens / Budget Insight (screen scraping) — is implemented behind `BankConnectorPort` but disabled because it has not been tested against a real Powens tenant. The scheduler runs daily auto-sync at 08:00 for all linked requisitions.
+Picsou syncs bank accounts from Enable Banking's ~29-country EEA coverage — bank search and connection are not restricted to France (see [Country selection](#country-selection)), though France remains the default/primary market. In 1.0.0 the active provider is Enable Banking (PSD2, open banking). A second provider — Powens / Budget Insight (screen scraping) — is implemented behind `BankConnectorPort` but disabled because it has not been tested against a real Powens tenant. The scheduler runs daily auto-sync at 08:00 by default (configurable on the admin page to 1 to 4 distinct local times in `APP_TIMEZONE`, capped at 4 scheduled runs per local day to stay within the PSD2 unattended access quota) for all linked requisitions.
 
 ## How it works
 
@@ -322,16 +322,22 @@ preference instead of degrading to a bare name match.
 
 ### Requisition lifecycle
 
+**Consent length (#909).** `/auth` asks `access.valid_until` from the bank's catalog entry
+(`maximum_consent_validity` in `GET /aspsps`, seconds): the bank's own maximum less 10 minutes,
+capped at 180 days (EBA RTS 2022/2360 lets account information run 180 days without a new strong
+authentication). Without a usable maximum, or when the catalog cannot be read, it asks 90 days as
+before. The same lookup gives the logo at `initiate` and the length at `reconnect`.
+
 1. **CREATED** -- `SyncService.initiateConnection()` calls the port and stores a `Requisition` with `authLink`.
 2. **LINKED** -- `SyncService.completeConnection()` exchanges the OAuth callback code, fetches balances, upserts at least one account, and marks the requisition as LINKED. Immediately after a successful exchange, `RequisitionLifecycleWriter` commits the `session_id` and clears the spent OAuth nonce in an independent `REQUIRES_NEW` transaction. A later fetch or account-upsert rollback therefore cannot restore the stale authorization id.
 3. **FAILED** -- If the code exchange, balance fetch, or account upsert fails, or if Enable Banking returns zero accounts after polling, the requisition is marked FAILED (preserving the session id when the code was already exchanged) so `retrySync()` can retry later. When the session is `AUTHORIZED` with zero accounts after the polling window (`SESSION_ATTEMPTS = 3`), on completion or on retry of a non-`LINKED` requisition, the requisition is instead marked `FAILED` with `error_code = 'ENABLE_BANKING_NO_ACCOUNTS'` (`V158__requisition_error_code.sql` / SQLite `V5__requisition_error_code.sql`), and the endpoint answers HTTP 422 with that typed error code. Automatic retries skip it until the user reconnects.
-4. **Reconnect** -- `POST /api/sync/{id}/reconnect` (`SyncService.reconnect()`) re-initiates the OAuth flow **on the existing requisition** for the cases a retry can never fix: a failed code exchange (the stored id is an authorization id, not a session), an expired/revoked PSD2 consent (~90 days), or an `ENABLE_BANKING_NO_ACCOUNTS` connection after linking accounts in the Enable Banking Control Panel. Status returns to CREATED with a fresh `authLink` and `error_code` is cleared; accounts survive because `upsertAccount` matches on `externalAccountId`. **Refused for LINKED requisitions** — overwriting a working session id with an unconsumed authorization id would break scheduled syncs if the user abandons the new OAuth flow. Exposed in the UI as a "Reconnect to bank" button on FAILED and `ENABLE_BANKING_NO_ACCOUNTS` connections (`BankSyncTab` and `SyncAllModal`). Rate-limited like `/initiate` (it triggers an outbound EB `/auth` call), on its own `ip + endpoint` bucket — as is `/complete`, whose `exchangeCode` + `fetchBalances` also hit the provider.
+4. **Reconnect** -- `POST /api/sync/{id}/reconnect` (`SyncService.reconnect()`) re-initiates the OAuth flow **on the existing requisition** for the cases a retry can never fix: a failed code exchange (the stored id is an authorization id, not a session), an expired/revoked PSD2 consent (up to 180 days, see below), or an `ENABLE_BANKING_NO_ACCOUNTS` connection after linking accounts in the Enable Banking Control Panel. Status returns to CREATED with a fresh `authLink` and `error_code` is cleared; accounts survive because `upsertAccount` matches on `externalAccountId`. **Refused for LINKED requisitions** — overwriting a working session id with an unconsumed authorization id would break scheduled syncs if the user abandons the new OAuth flow. Exposed in the UI as a "Reconnect to bank" button on FAILED and `ENABLE_BANKING_NO_ACCOUNTS` connections (`BankSyncTab` and `SyncAllModal`). Rate-limited like `/initiate` (it triggers an outbound EB `/auth` call), on its own `ip + endpoint` bucket — as is `/complete`, whose `exchangeCode` + `fetchBalances` also hit the provider.
 
 Every public method of `EnableBankingBankConnector` maps **all** provider failures (HTTP errors, timeouts, connection errors) to `SyncException`, keeping the external-error contract stable. `completeConnection()` additionally catches arbitrary runtime failures from account persistence, marks the requisition retryable through the independent lifecycle writer, and lets its main transaction roll back partial account/snapshot work.
 
 ### Automatic retry of FAILED sessions
 
-`SchedulerService.dailyBankSync()` calls `retry_failed_reporting(memberId)` (after `resync_all_reporting`) for every member. It finds all retryable FAILED requisitions — excluding those with `error_code = 'ENABLE_BANKING_NO_ACCOUNTS'`, since an authorized session that shares no accounts cannot succeed on retry until the member acts in the Enable Banking Control Panel (or re-consents) and reconnects — and calls `retry_sync()` for each. If accounts are now populated, the requisition transitions to LINKED (clearing `error_code`) and accounts are upserted. If a previously pending session is now `AUTHORIZED` with zero accounts, `retry_sync()` persists `error_code = 'ENABLE_BANKING_NO_ACCOUNTS'` so background retries stop from that point on. Enable Banking sessions are valid for 90 days (`valid_until`), so there is ample time for banks that take hours to asynchronously populate accounts while still pending (observed: Boursorama ~4 h+). An already-`LINKED` requisition keeps `LINKED` on a transient empty resync.
+`SchedulerService.dailyBankSync()` calls `retry_failed_reporting(memberId)` (after `resync_all_reporting`) for every member. It finds all retryable FAILED requisitions — excluding those with `error_code = 'ENABLE_BANKING_NO_ACCOUNTS'`, since an authorized session that shares no accounts cannot succeed on retry until the member acts in the Enable Banking Control Panel (or re-consents) and reconnects — and calls `retry_sync()` for each. If accounts are now populated, the requisition transitions to LINKED (clearing `error_code`) and accounts are upserted. If a previously pending session is now `AUTHORIZED` with zero accounts, `retry_sync()` persists `error_code = 'ENABLE_BANKING_NO_ACCOUNTS'` so background retries stop from that point on. Enable Banking sessions are valid for the consent length asked at `/auth` (`valid_until`), so there is ample time for banks that take hours to asynchronously populate accounts while still pending (observed: Boursorama ~4 h+). An already-`LINKED` requisition keeps `LINKED` on a transient empty resync.
 
 ### Reporting a broken bank connector
 
@@ -412,7 +418,9 @@ SyncController.initiate() --> SyncService --> BankConnectorPort.initiateConnecti
         v
 User authorizes in browser --> redirect to /sync/callback?code=xxx&state=yyy
         |                      (frontend POSTs code + state to /api/sync/complete;
-        |                       the requisition is resolved by its stored state nonce)
+        |                       the requisition is resolved by its stored state nonce;
+        |                       http::finish_login_completions runs it as its own task,
+        |                       so it ends even when the phone's browser drops it, #920)
         |
         v
 SyncController.complete() --> SyncService.completeConnection()
@@ -458,8 +466,12 @@ before the credentials form. **Request activation** is the commercial path. The 
 is the downloaded PEM filename without `.pem`. Import that application's private key instead
 of generating an unrelated server key. See [setup-wizard.md](./setup-wizard.md).
 
-In restricted mode, the application can access only accounts linked to it in the Enable
-Banking Control Panel. Link another bank's accounts there before adding that bank in Picsou.
+In restricted mode, the application can access only the Control Panel holder's own accounts
+linked to that specific application in the Enable Banking Control Panel. Because Enable Banking
+credentials are instance-wide, linking accounts in a separate Enable Banking account does not
+expose them to this Picsou instance; syncing individually owned accounts of other family
+members requires lifting the restriction with Enable Banking (or using a dedicated integration
+or manual entry). Link another eligible bank's accounts there before adding that bank in Picsou.
 If a bank is authorized before its accounts are linked there (or if no account was selected on
 the bank's consent screen), Enable Banking returns an `AUTHORIZED` session with `accounts: []`:
 after polling, Picsou marks the requisition with `error_code = 'ENABLE_BANKING_NO_ACCOUNTS'`,

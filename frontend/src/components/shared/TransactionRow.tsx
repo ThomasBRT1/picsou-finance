@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { Transaction } from '@/types/api'
 import { CurrencyDisplay } from '@/components/shared/CurrencyDisplay'
@@ -19,7 +20,7 @@ interface TransactionRowProps {
  * One ledger row. A CORUM Life operation shows its own label even when a merchant label exists;
  * a budget-neutral row carries an "in contract" badge to say it stays out of the budget.
  */
-export function TransactionRow({ transaction: tx, logoUrlFor, onClick, index = 0, accountProvider }: TransactionRowProps) {
+export const TransactionRow = memo(function TransactionRow({ transaction: tx, logoUrlFor, onClick, index = 0, accountProvider }: TransactionRowProps) {
   const { t } = useTranslation()
   const label = isCorumLifeOperation(tx, accountProvider)
     ? transactionDescription(tx, t, accountProvider)
@@ -29,7 +30,12 @@ export function TransactionRow({ transaction: tx, logoUrlFor, onClick, index = 0
       role={onClick ? 'button' : undefined}
       tabIndex={onClick ? 0 : undefined}
       onClick={() => onClick?.(tx)}
-      onKeyDown={(e) => { if (onClick && (e.key === 'Enter' || e.key === ' ')) onClick(tx) }}
+      onKeyDown={(e) => {
+        if (onClick && (e.key === 'Enter' || e.key === ' ')) {
+          e.preventDefault()
+          onClick(tx)
+        }
+      }}
       className={cn(
         'flex items-center justify-between rounded-xl px-4 py-3 transition-colors',
         onClick ? 'cursor-pointer hover:bg-muted/60' : 'hover:bg-muted/60',
@@ -77,4 +83,4 @@ export function TransactionRow({ transaction: tx, logoUrlFor, onClick, index = 0
       />
     </div>
   )
-}
+})

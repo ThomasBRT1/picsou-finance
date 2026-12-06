@@ -101,8 +101,8 @@ describe("PWA home-screen icons and web manifest", () => {
       content: el.getAttribute("content"),
     }))
     expect(themeColors).toEqual([
-      { media: "(prefers-color-scheme: light)", content: "#eef1fa" },
-      { media: "(prefers-color-scheme: dark)", content: "#0f111c" },
+      { media: "(prefers-color-scheme: light)", content: "#edf5f1" },
+      { media: "(prefers-color-scheme: dark)", content: "#0b1312" },
     ])
   })
 

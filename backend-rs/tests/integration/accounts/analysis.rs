@@ -168,6 +168,19 @@ async fn accounts_land_in_their_tiers_and_cash_sits_outside_the_allocation() {
 }
 
 #[tokio::test]
+async fn a_crowdfunding_contract_counts_as_an_alternative_asset_not_real_estate() {
+    let app = TestApp::with_admin().await;
+    let (alice, client) = signed_in(&app, "alice").await;
+    simple(&app, alice, "PEA", "6000").await;
+    simple(&app, alice, "CROWDFUNDING", "4000").await;
+
+    let pyramid = get_json(&client, "/api/analysis/pyramid").await;
+    assert_eq!(num(&pyramid["allocatableEur"]), "10000.00");
+    assert_eq!(dec(&tier(&pyramid, "ALTERNATIVE")["valueEur"]), d("4000"));
+    assert_eq!(dec(&tier(&pyramid, "REAL_ESTATE")["valueEur"]), d("0"));
+}
+
+#[tokio::test]
 async fn property_enters_net_of_its_mortgage_and_reports_the_loan_to_value() {
     let app = TestApp::with_admin().await;
     let (alice, client) = signed_in(&app, "alice").await;
@@ -377,15 +390,15 @@ async fn diversification_looks_through_funds_and_lists_what_it_cannot_place() {
     .await;
 
     let body = get_json(&client, "/api/analysis/diversification").await;
-    // The hidden account counts here (Java does not filter it); the crypto wallet does not.
-    assert_eq!(num(&body["totalValueEur"]), "2250.00");
+    // Hidden accounts and the crypto wallet are both excluded from diversification.
+    assert_eq!(num(&body["totalValueEur"]), "1750.00");
     let sectors = &body["sectors"];
-    // The fund's 70 % disclosed slices + 30 % "other" classify all 1000 EUR; the share adds 1000.
-    assert_eq!(num(&sectors["classifiedValueEur"]), "2000.00");
+    // The fund's 70 % disclosed slices + 30 % "other" classify all 1000 EUR; the visible share adds 500.
+    assert_eq!(num(&sectors["classifiedValueEur"]), "1500.00");
     assert_eq!(num(&body["unclassifiedValueEur"]), "250.00");
     assert_eq!(sectors["basis"], "MIXED");
     assert_eq!(sectors["slices"][0]["label"], "technology");
-    assert_eq!(num(&sectors["slices"][0]["valueEur"]), "1500.00");
+    assert_eq!(num(&sectors["slices"][0]["valueEur"]), "1000.00");
     assert_eq!(sectors["slices"][0]["contributorCount"], 2);
     // The remainder slice sits last and is classified rather than unclassified.
     let other_slice = sectors["slices"].as_array().unwrap().last().unwrap();
@@ -428,8 +441,9 @@ async fn diversification_explains_unclassified_per_axis_including_partial_etf_co
         ),
     )
     .await;
+    // PSFUND carries its ISIN, so its price is recorded under the ISIN (#706).
     for (ticker, eur) in [
-        ("PSFUND", "100"),
+        ("IE00B4L5Y981", "100"),
         ("PSOTHERETF", "100"),
         ("PSSHARE", "500"),
         ("PSFAIL", "150"),
@@ -2692,4 +2706,62 @@ async fn profile_refresh_on_yahoo_429_does_not_freeze_new_never_fetched_or_exist
     .await
     .unwrap();
     assert_eq!(old_nodata_after, ("OK".to_owned(), None));
+}
+
+#[tokio::test]
+async fn analysis_endpoints_never_fetch_crypto_logos_and_batch_property_debts() {
+    let coingecko = MockServer::start().await;
+    // Before this fix, pyramid and projection called holdings_of -> logos_for -> CoinGecko::logo_urls
+    // on every CRYPTO account even though analysis discards logos completely.
+    Mock::given(method("GET"))
+        .and(path("/coins/markets"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&coingecko)
+        .await;
+
+    let app = TestApp::builder()
+        .with_admin()
+        .env("COINGECKO_BASE_URL", coingecko.uri())
+        .spawn()
+        .await;
+    let (member_id, client) = signed_in(&app, "alice").await;
+
+    let crypto = simple(&app, member_id, "CRYPTO", "0").await;
+    holding(&app, crypto, "BTC", "0.5", None).await;
+    price(&app, "BTC", "60000").await;
+
+    let pea = simple(&app, member_id, "PEA", "0").await;
+    holding(&app, pea, "CW8", "10", None).await;
+    price(&app, "CW8", "500").await;
+
+    let house = simple(&app, member_id, "REAL_ESTATE", "300000").await;
+    let loan_a = simple(&app, member_id, "LOAN", "70000").await;
+    let loan_b = simple(&app, member_id, "LOAN", "30000").await;
+    sql(
+        &app,
+        &format!(
+            "INSERT INTO debt (account_id, member_id, borrowed_amount, linked_account_id) VALUES \
+             ({loan_a}, {member_id}, 100000, {house}), \
+             ({loan_b}, {member_id}, 50000, {house}); \
+             INSERT INTO goal (id, member_id, name, type, monthly_amount) VALUES \
+             (901, {member_id}, 'DCA PEA', 'RECURRING_INVESTMENT', 300), \
+             (902, {member_id}, 'DCA Crypto', 'RECURRING_INVESTMENT', 100); \
+             INSERT INTO goal_account (goal_id, account_id) VALUES \
+             (901, {pea}), (902, {crypto})"
+        ),
+    )
+    .await;
+
+    let pyramid = get_json(&client, "/api/analysis/pyramid").await;
+    assert_eq!(num(&pyramid["totalAssetsEur"]), "235000.00");
+    assert_eq!(num(&pyramid["score"]["loanToValue"]), "33.33");
+    assert_eq!(dec(&tier(&pyramid, "CRYPTO")["valueEur"]), d("30000.00"));
+
+    let div = get_json(&client, "/api/analysis/diversification").await;
+    assert_eq!(num(&div["totalValueEur"]), "5000.00");
+
+    let proj = get_json(&client, "/api/analysis/projection?years=10").await;
+    assert_eq!(proj["years"], 10);
+    assert_eq!(num(&proj["monthlyInflowEur"]), "400.00");
 }

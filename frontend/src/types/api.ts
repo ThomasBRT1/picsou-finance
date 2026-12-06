@@ -8,7 +8,7 @@ export interface PreciousMetalProduct {
 export type AccountType =
   | 'LEP' | 'LIVRET_A' | 'LDDS' | 'LIVRET_JEUNE' | 'PEL' | 'CEL'
   | 'PEA' | 'COMPTE_TITRES' | 'CRYPTO' | 'CHECKING' | 'SAVINGS'
-  | 'REAL_ESTATE' | 'SCPI' | 'LOAN' | 'CREDIT_CARD' | 'PEER_LOAN' | 'EMPLOYEE_SAVINGS' | 'ASSURANCE_VIE' | 'PER'
+  | 'REAL_ESTATE' | 'SCPI' | 'LOAN' | 'CREDIT_CARD' | 'PEER_LOAN' | 'CROWDFUNDING' | 'EMPLOYEE_SAVINGS' | 'ASSURANCE_VIE' | 'PER'
   | 'PRECIOUS_METALS' | 'BROKERAGE' | 'OTHER'
 
 export type PropertyKind = 'HOUSE' | 'APARTMENT' | 'BUILDING' | 'LAND' | 'PARKING' | 'COMMERCIAL'
@@ -356,6 +356,18 @@ export interface DebtInfo {
 /** How a bank card is debited; set by the Caisse d'Epargne sync on cards only. */
 export type CardNature = 'IMMEDIATE_DEBIT' | 'DEFERRED_DEBIT' | 'CREDIT'
 
+export interface DeletedAccount {
+  id: number
+  name: string
+  type: AccountType
+  provider?: string | null
+  institutionName?: string | null
+  currency: string
+  currentBalance: number
+  isManual: boolean
+  deletedAt: string
+}
+
 export interface Account {
   id: number
   name: string
@@ -404,6 +416,8 @@ export interface Account {
   listPosition: number | null
   /** Collapsed in the account list only; still counted in every total, budget and chart. */
   listCollapsed: boolean
+  /** Pinned to the viewer's dashboard as a favourite. Display-only; absent when not pinned. */
+  dashboardPinned?: boolean
   /** Set only when the member owns less than all of it — the co-ownership badge signal. */
   sharePercent?: number | null
   /** Whether the viewer administers the account. Holding a share does not grant write access. */
@@ -414,6 +428,8 @@ export interface Account {
   contract?: LifeContract | null
   /** True for a synced BPCE insurer contract (Caisse d'Epargne or Banque Populaire PER / assurance-vie). */
   isInsurerContract?: boolean
+  /** True when the member can switch this synced Enable Banking cash-ledger account to manual (#560). */
+  canTakeOver?: boolean
 }
 
 /**
@@ -1633,6 +1649,9 @@ export type CicErrorCode =
 /** `mfaType` is `APP_PUSH` for a mobile confirmation, `SMS` for a code to type. */
 export type CicAuthInitResponse = SidecarAuthInitResponse<'APP_PUSH' | 'SMS'>
 
+/** The site a login of the CIC connector is for: both banks run the same platform. */
+export type CicBank = 'CIC' | 'CREDIT_MUTUEL'
+
 /** `mfaType` is `APP_PUSH` when the user must approve in the Mon Épargne app, `SMS` otherwise. */
 export type AmundiAuthInitResponse = SidecarAuthInitResponse<'APP_PUSH' | 'SMS'>
 
@@ -2028,8 +2047,11 @@ export type AiCategorizationMode = 'SUGGEST' | 'AUTO_HIGH_CONFIDENCE' | 'AUTO_AL
 export interface BudgetSettings {
   cycleStartDay: number
   logoFetchEnabled: boolean
-  /** Master opt-in for the optional AI categorizer (OFF by default). */
-  aiCategorizationEnabled: boolean
+  /**
+   * An AI provider is configured, so "categorize with AI" is offered. There is no switch: the job
+   * runs only when the member asks for it.
+   */
+  aiAvailable: boolean
   /** How an AI suggestion is applied: suggest-only / auto on high confidence / auto-all. */
   aiMode: AiCategorizationMode
   /** Sensitivity gate (0–100) for AUTO_HIGH_CONFIDENCE. */
@@ -2041,7 +2063,6 @@ export interface BudgetSettings {
 export interface BudgetSettingsRequest {
   cycleStartDay: number
   logoFetchEnabled: boolean
-  aiCategorizationEnabled: boolean
   aiMode: AiCategorizationMode
   aiConfidenceThreshold: number
 }

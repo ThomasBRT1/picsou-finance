@@ -19,6 +19,7 @@ import { Card, CardContent } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { ConfirmDialog } from "@/components/shared/ConfirmDialog"
 import { useProviderSession } from "@/features/sync/hooks"
 import { sidecarProviders } from "@/features/sync/providers"
 import type { Credentials, PanelProviderId, SecondFactor } from "@/features/sync/providers"
@@ -58,6 +59,21 @@ export interface SidecarExtraField {
   label: string
   options: { value: string; label: string }[]
   defaultValue: string
+}
+
+/**
+ * A single optional or required text/numeric input appended to the login form
+ * and merged into the initiate payload under `id` when non-empty (e.g.
+ * Natixis Interépargne's optional company number for multi-company e-mails).
+ */
+export interface SidecarExtraInput {
+  id: string
+  label: string
+  hint?: string
+  inputMode?: "text" | "numeric"
+  maxLength?: number
+  digitsOnly?: boolean
+  required?: boolean
 }
 
 /**
@@ -135,6 +151,8 @@ export interface SidecarSessionPanelProps {
   otpRetryable?: boolean
   /** An extra login-form choice merged into the initiate payload (e.g. AMEX's SMS/e-mail pick). */
   extraField?: SidecarExtraField
+  /** An extra login-form input merged into the initiate payload when non-empty (e.g. Natixis company number). */
+  extraInput?: SidecarExtraInput
   /**
    * Offers the opt-in "remember my credentials" checkbox (CORUM), sent as `remember` with the
    * login, and says in the status card when the status reports `credentialsRemembered`.
@@ -180,6 +198,7 @@ export function SidecarSessionPanel({
   appPush = false,
   otpRetryable = false,
   extraField,
+  extraInput,
   rememberCredentials = false,
   autoReconnect = false,
   onAutoReconnectStarted,
@@ -194,6 +213,7 @@ export function SidecarSessionPanel({
   const [password, setPassword] = useState("")
   const [code, setCode] = useState("")
   const [extraValue, setExtraValue] = useState(extraField?.defaultValue ?? "")
+  const [extraInputValue, setExtraInputValue] = useState("")
   const [remember, setRemember] = useState(false)
   const [processId, setProcessId] = useState<string | null>(null)
   const [webviewProcessId, setWebviewProcessId] = useState<string | null>(null)
@@ -204,6 +224,7 @@ export function SidecarSessionPanel({
     setErrorCode(message ? (code ?? null) : null)
   }, [])
   const [lostConfirmationAt, setLostConfirmationAt] = useState<number | null>(null)
+  const [confirmingDisconnect, setConfirmingDisconnect] = useState(false)
   const webviewSubmitting = useRef(false)
   const notifyConnectedOnSuccess = useRef(false)
   const autoReconnectHandled = useRef(false)
@@ -249,6 +270,7 @@ export function SidecarSessionPanel({
           resetAuth()
           setLogin("")
           setPassword("")
+          setExtraInputValue("")
           if (result.syncStatus === "SUCCESS") {
             notifyConnectedOnSuccess.current = false
             onConnected?.()
@@ -297,6 +319,7 @@ export function SidecarSessionPanel({
     }
     notifyConnectedOnSuccess.current = true
     setLogin("")
+    setExtraInputValue("")
     setAuthState("IDLE")
     void status.refetch()
   }
@@ -312,6 +335,9 @@ export function SidecarSessionPanel({
   }
 
   const connected = status.data?.isActive === true
+  if (confirmingDisconnect && !connected && !logout.isPending) {
+    setConfirmingDisconnect(false)
+  }
   const webviewSupported = webview !== undefined && status.data?.webviewLoginSupported === true
   const sessionExpired = status.data?.lastSyncError === "SESSION_EXPIRED"
   const canReconnect = "reconnect" in sidecarProviders[provider] && status.data?.canReconnect === true
@@ -461,6 +487,7 @@ export function SidecarSessionPanel({
         setProcessId(null)
         setLogin("")
         setPassword("")
+        setExtraInputValue("")
         if (data.syncStatus === "SUCCESS") onConnected?.()
         else notifyConnectedOnSuccess.current = true
       })
@@ -495,7 +522,7 @@ export function SidecarSessionPanel({
           <Badge
             className={
               connected
-                ? "bg-green-500/10 text-green-600 dark:text-green-400"
+                ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
                 : undefined
             }
             variant={connected ? "default" : "outline"}
@@ -517,7 +544,7 @@ export function SidecarSessionPanel({
           )}
           {syncStatus === "SUCCESS" && status.data?.lastSyncCompletedAt && (
             successSummary ?? (
-              <p className="mt-2 text-sm text-emerald-600 dark:text-emerald-400">
+              <p className="mt-2 text-sm text-emerald-700 dark:text-emerald-400">
                 {t(key("syncSuccess"))}
               </p>
             )
@@ -579,24 +606,42 @@ export function SidecarSessionPanel({
             {requestingSync ? t(key("syncing")) : t(key("sync"))}
           </Button>
           <Button
+            type="button"
             variant="destructive"
-            onClick={() => {
-              setError(null)
-              logout.mutate(undefined, {
-                onSuccess: () => {
-                  notifyConnectedOnSuccess.current = false
-                  resetAuth()
-                },
-                onError: (value) => setError(formatError(value), extractTypedErrorCode(value)),
-              })
-            }}
+            onClick={() => setConfirmingDisconnect(true)}
             disabled={logout.isPending}
           >
-            <SignOut />
+            <SignOut aria-hidden="true" />
             {t(key("clearSession"))}
           </Button>
         </div>
       )}
+
+      <ConfirmDialog
+        open={confirmingDisconnect}
+        onOpenChange={(open) => {
+          if (!open && !logout.isPending) setConfirmingDisconnect(false)
+        }}
+        title={t(key("clearSession"))}
+        description={t("sync.disconnectSessionConfirm")}
+        confirmLabel={t(key("clearSession"))}
+        variant="destructive"
+        loading={logout.isPending}
+        onConfirm={() => {
+          setError(null)
+          logout.mutate(undefined, {
+            onSuccess: () => {
+              setConfirmingDisconnect(false)
+              notifyConnectedOnSuccess.current = false
+              resetAuth()
+            },
+            onError: (value) => {
+              setConfirmingDisconnect(false)
+              setError(formatError(value), extractTypedErrorCode(value))
+            },
+          })
+        }}
+      />
 
       {!connected && webviewSupported && !webviewInProgress && (
         <Card size="sm">
@@ -666,6 +711,9 @@ export function SidecarSessionPanel({
                 login,
                 password,
                 ...(extraField ? { [extraField.id]: extraValue } : {}),
+                ...(extraInput && extraInputValue.trim()
+                  ? { [extraInput.id]: extraInputValue.trim() }
+                  : {}),
                 ...(rememberCredentials ? { remember } : {}),
               },
               { onSuccess: handleInitResult, onError: handleInitError }
@@ -708,7 +756,7 @@ export function SidecarSessionPanel({
                   </Label>
                   <NativeSelect
                     id={`${fieldIdPrefix}-${extraField.id}`}
-                    className="border-input flex h-10 w-full rounded-lg border bg-input/20 px-3.5 py-2 text-sm shadow-xs outline-none focus-visible:ring-2"
+                    className="border-input flex h-10 w-full rounded-lg border bg-input/20 px-3.5 py-2 text-sm"
                     value={extraValue}
                     onChange={(event) => setExtraValue(event.target.value)}
                   >
@@ -718,6 +766,28 @@ export function SidecarSessionPanel({
                       </option>
                     ))}
                   </NativeSelect>
+                </div>
+              )}
+              {extraInput && (
+                <div className="space-y-2">
+                  <Label htmlFor={`${fieldIdPrefix}-${extraInput.id}`}>
+                    {extraInput.label}
+                  </Label>
+                  <Input
+                    id={`${fieldIdPrefix}-${extraInput.id}`}
+                    inputMode={extraInput.inputMode}
+                    autoComplete="off"
+                    maxLength={extraInput.maxLength}
+                    value={extraInputValue}
+                    onChange={(event) => {
+                      const raw = event.target.value
+                      setExtraInputValue(extraInput.digitsOnly ? raw.replace(/\D/g, "") : raw)
+                    }}
+                    required={extraInput.required}
+                  />
+                  {extraInput.hint && (
+                    <p className="text-sm text-muted-foreground">{extraInput.hint}</p>
+                  )}
                 </div>
               )}
               {rememberCredentials && (

@@ -194,12 +194,23 @@ export const sidecarProviders = {
     queryKey: syncKeys.natixis(),
     refreshOnSuccess: PORTFOLIO_VIEWS,
     ...loginFlow(natixisApi),
+    initiate: ({ login, password, companyNumber }: Credentials) => {
+      const raw = typeof companyNumber === 'string' ? companyNumber.trim() : ''
+      const parsed = raw ? Number(raw) : undefined
+      return natixisApi.initiateAuth(
+        login,
+        password,
+        parsed !== undefined && Number.isSafeInteger(parsed) ? parsed : undefined,
+      )
+    },
   },
 
   cic: {
     queryKey: syncKeys.cic(),
     refreshOnSuccess: PORTFOLIO_VIEWS,
     ...loginFlow(cicApi),
+    initiate: ({ login, password, bank }: Credentials) =>
+      cicApi.initiateAuth(login, password, bank === 'CREDIT_MUTUEL' ? bank : 'CIC'),
     reconnect: () => cicApi.reconnect(),
   },
 

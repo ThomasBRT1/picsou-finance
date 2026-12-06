@@ -23,6 +23,9 @@ use rust_decimal::Decimal;
 
 pub const SOURCE: &str = "enable-banking";
 pub const RETRY_SOURCE: &str = "enable-banking-retry";
+
+/// How long a FAILED requisition rests before the automatic retry calls the bank again.
+pub const RETRY_COOLDOWN: chrono::TimeDelta = chrono::TimeDelta::minutes(30);
 const ACCOUNT_COLOR: &str = "#6366f1";
 
 /// SyncService.InitiateResponse.
@@ -45,18 +48,41 @@ pub async fn initiate_connection(
     institution_name: &str,
     member_id: i64,
 ) -> Result<InitiateResponse, EbError> {
+    connector::with_member_scope(
+        member_id,
+        initiate_connection_inner(state, institution_id, institution_name, member_id),
+    )
+    .await
+}
+
+async fn initiate_connection_inner(
+    state: &AppState,
+    institution_id: &str,
+    institution_name: &str,
+    member_id: i64,
+) -> Result<InitiateResponse, EbError> {
     members::find_by_id(&state.db, member_id)
         .await?
         .ok_or_else(|| AppError::NotFound("Family member not found".to_owned()))?;
     let nonce = new_state();
-    let result = connector::initiate(state, institution_id, &nonce).await?;
-    let logo_url = logo_url_or_null(
+    // The catalog entry gives the logo and how long a consent this bank grants.
+    let entry = catalog_entry_or_null(
         state,
         connector::country_of(institution_id).as_deref(),
         Some(institution_id),
         Some(institution_name),
     )
     .await;
+    let result = connector::initiate(
+        state,
+        institution_id,
+        &nonce,
+        entry
+            .as_ref()
+            .and_then(|e| exact_max_consent(e, institution_id)),
+    )
+    .await?;
+    let logo_url = entry.and_then(|e| e.logo_url);
     let requisition_id = result.requisition_id.clone().ok_or_else(|| {
         EbError::Other(AppError::internal(
             "Enable Banking /auth returned no authorization id",
@@ -82,15 +108,25 @@ pub async fn initiate_connection(
     })
 }
 
-/// Step 2: exchange the OAuth code, fetch the balances and upsert the accounts. The member is
-/// the one the state nonce was issued for, not the caller's (admin impersonation).
+/// Step 2: exchange the OAuth code, fetch the balances and upsert the accounts. The requisition
+/// resolved from `oauth_state` must belong to the caller (or to a managed, non-independent profile
+/// when the caller is an admin), preventing cross-member OAuth callback hijacking.
 pub async fn complete_connection(
     state: &AppState,
     code: &str,
     oauth_state: Option<&str>,
-    member_id: i64,
+    auth: &crate::auth::Auth,
 ) -> Result<Vec<serde_json::Value>, EbError> {
-    let requisition = resolve_callback(state, oauth_state, member_id).await?;
+    let requisition = resolve_callback(state, oauth_state, auth).await?;
+    let target = requisition.member_id;
+    connector::with_member_scope(target, complete_connection_inner(state, code, requisition)).await
+}
+
+async fn complete_connection_inner(
+    state: &AppState,
+    code: &str,
+    requisition: Requisition,
+) -> Result<Vec<serde_json::Value>, EbError> {
     let target = requisition.member_id;
     let session_id = match connector::exchange_code(state, code).await {
         Ok(session_id) => session_id,
@@ -220,6 +256,14 @@ pub async fn retry_sync(
     id: i64,
     member_id: i64,
 ) -> Result<Vec<serde_json::Value>, EbError> {
+    connector::with_member_scope(member_id, retry_sync_inner(state, id, member_id)).await
+}
+
+async fn retry_sync_inner(
+    state: &AppState,
+    id: i64,
+    member_id: i64,
+) -> Result<Vec<serde_json::Value>, EbError> {
     let mut req = requisitions::find_by_id_and_member(&state.db, id, member_id)
         .await?
         .ok_or_else(requisitions::not_found)?;
@@ -287,6 +331,14 @@ pub async fn reconnect(
     id: i64,
     member_id: i64,
 ) -> Result<InitiateResponse, EbError> {
+    connector::with_member_scope(member_id, reconnect_inner(state, id, member_id)).await
+}
+
+async fn reconnect_inner(
+    state: &AppState,
+    id: i64,
+    member_id: i64,
+) -> Result<InitiateResponse, EbError> {
     let mut req = requisitions::find_by_id_and_member(&state.db, id, member_id)
         .await?
         .ok_or_else(requisitions::not_found)?;
@@ -297,7 +349,16 @@ pub async fn reconnect(
         ));
     }
     let nonce = new_state();
-    let result = connector::initiate(state, &req.institution_id, &nonce).await?;
+    let max_consent_seconds = catalog_entry_or_null(
+        state,
+        connector::country_of(&req.institution_id).as_deref(),
+        Some(&req.institution_id),
+        req.institution_name.as_deref(),
+    )
+    .await
+    .and_then(|e| exact_max_consent(&e, &req.institution_id));
+    let result =
+        connector::initiate(state, &req.institution_id, &nonce, max_consent_seconds).await?;
     req.requisition_id = result.requisition_id.clone().ok_or_else(|| {
         EbError::Other(AppError::internal(
             "Enable Banking /auth returned no authorization id",
@@ -329,10 +390,14 @@ pub async fn delete_requisition(state: &AppState, id: i64, member_id: i64) -> Ap
 
 /// SyncService.retryFailedReporting: retries every retryable FAILED requisition of the member.
 pub async fn retry_failed_reporting(state: &AppState, member_id: i64) -> SourceSyncResult {
-    let failed = match requisitions::find_retryable_failed_by_member(&state.db, member_id).await {
-        Ok(failed) => failed,
-        Err(e) => return unexpected(RETRY_SOURCE, member_id, &e),
-    };
+    let failed_before = state.clock.now() - RETRY_COOLDOWN;
+    let failed =
+        match requisitions::find_retryable_failed_by_member(&state.db, member_id, failed_before)
+            .await
+        {
+            Ok(failed) => failed,
+            Err(e) => return unexpected(RETRY_SOURCE, member_id, &e),
+        };
     if failed.is_empty() {
         return result(
             RETRY_SOURCE,
@@ -405,6 +470,11 @@ pub async fn resync_all_reporting(state: &AppState, member_id: i64) -> SourceSyn
 }
 
 async fn resync_one(state: &AppState, req: &mut Requisition) -> Result<(), EbError> {
+    let member_id = req.member_id;
+    connector::with_member_scope(member_id, resync_one_inner(state, req)).await
+}
+
+async fn resync_one_inner(state: &AppState, req: &mut Requisition) -> Result<(), EbError> {
     ensure_logo_url(state, req).await;
     let data = match connector::fetch_balances(state, &req.requisition_id).await? {
         FetchedBalances::Accounts(data) if !data.is_empty() => data,
@@ -451,15 +521,30 @@ fn unexpected(source: &str, member_id: i64, error: &sqlx::Error) -> SourceSyncRe
 
 /// The requisition an OAuth callback belongs to: by state nonce, else (a state never stored by a
 /// pre-nonce install, or none) the latest CREATED requisition of the member without a nonce.
+///
+/// A requisition resolved by `oauth_state` is accepted only if it belongs to `auth.member_id`
+/// or, when `auth.is_admin()`, to a managed (non-independent) profile.
 async fn resolve_callback(
     state: &AppState,
     oauth_state: Option<&str>,
-    member_id: i64,
+    auth: &crate::auth::Auth,
 ) -> Result<Requisition, EbError> {
+    let member_id = auth.member_id;
     match oauth_state.filter(|s| !crate::ledger::sync_values::java_is_blank(s)) {
         Some(nonce) => {
             if let Some(req) = requisitions::find_by_oauth_state(&state.db, nonce).await? {
-                return Ok(req);
+                if can_complete_requisition(state, auth, req.member_id).await? {
+                    return Ok(req);
+                }
+                tracing::warn!(
+                    "Rejected Enable Banking OAuth callback: caller member {} is not authorized for requisition #{} (owner member {})",
+                    auth.user.member_id,
+                    req.id,
+                    req.member_id
+                );
+                return Err(EbError::sync(
+                    "Unknown or expired bank connection. Please initiate a new connection.",
+                ));
             }
             tracing::warn!(
                 "OAuth callback state not found — trying legacy (pre-nonce) requisitions for member {member_id}"
@@ -476,6 +561,24 @@ async fn resolve_callback(
         .ok_or_else(|| {
             EbError::sync("Unknown or expired bank connection. Please initiate a new connection.")
         })
+}
+
+async fn can_complete_requisition(
+    state: &AppState,
+    auth: &crate::auth::Auth,
+    target_member_id: i64,
+) -> AppResult<bool> {
+    if target_member_id == auth.user.member_id || target_member_id == auth.member_id {
+        return Ok(true);
+    }
+    if !auth.is_admin() {
+        return Ok(false);
+    }
+    let independent = crate::auth::users::find_by_member_id(&state.db, target_member_id)
+        .await?
+        .as_ref()
+        .is_some_and(crate::auth::is_independent_user);
+    Ok(!independent)
 }
 
 /// A replayed callback refreshes the latest LINKED session of the same institution only.
@@ -598,6 +701,37 @@ pub async fn logo_url(
         .and_then(|i| i.logo_url.clone()))
 }
 
+/// The consent length of the entry only when it is this exact institution (name, country and PSU
+/// type): a looser match (same name, other PSU type) may grant longer than this one, and a bank
+/// that refuses the length refuses the connection. Anything else asks the default length.
+fn exact_max_consent(entry: &InstitutionData, institution_id: &str) -> Option<i64> {
+    (entry.id == institution_id)
+        .then_some(entry.max_consent_seconds)
+        .flatten()
+}
+
+/// The institution's catalog entry, matched as `logo_url` does; a catalog outage or an
+/// unconfigured install only means no entry (no logo, the default consent length).
+async fn catalog_entry_or_null(
+    state: &AppState,
+    country: Option<&str>,
+    institution_id: Option<&str>,
+    institution_name: Option<&str>,
+) -> Option<InstitutionData> {
+    match connector::search_institutions(state, institution_name, country).await {
+        Ok(matches) => find_institution(&matches, institution_id, institution_name).cloned(),
+        Err(e) => {
+            tracing::warn!(
+                "Could not read the catalog entry of institution {} ({}): {}",
+                institution_id.unwrap_or("null"),
+                institution_name.unwrap_or("null"),
+                e.message()
+            );
+            None
+        }
+    }
+}
+
 /// BankLogoResolver.logoUrlOrNull: a catalog outage or an unconfigured install only means no logo.
 pub async fn logo_url_or_null(
     state: &AppState,
@@ -675,7 +809,7 @@ async fn ask_first(
     let mut asked = Vec::with_capacity(data.len());
     for d in data {
         let since = match match_account(&mut conn, d, member_id).await? {
-            Stored::Deleted => {
+            Stored::Deleted | Stored::Manual => {
                 asked.push(None);
                 continue;
             }
@@ -745,6 +879,9 @@ enum Stored {
     None,
     /// Soft-deleted here: a bank re-sending an id is no consent to resurrect it.
     Deleted,
+    /// Taken over by hand (issue #560): its balance follows the member's statements and rows,
+    /// so a sync neither overwrites it nor imports rows into it.
+    Manual,
 }
 
 /// Matches the external uid first, then (uid rotation) the IBAN and currency.
@@ -789,6 +926,7 @@ async fn match_account(
         }
     }
     Ok(match existing {
+        Some(account) if account.is_manual => Stored::Manual,
         Some(account) => Stored::Account(Box::new(account)),
         None => Stored::None,
     })
@@ -816,6 +954,7 @@ async fn upsert_account(
             );
             return Ok(None);
         }
+        Stored::Manual => return Ok(None),
         Stored::Account(account) => Some(*account),
         Stored::None => None,
     };

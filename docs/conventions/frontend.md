@@ -6,14 +6,14 @@
 |-----------|---------|---------|
 | React | 19 | UI framework |
 | TypeScript | 5.9 (strict) | Type system |
-| Vite | 7 | Build tool |
+| Vite | 8 | Build tool |
 | TanStack Query | v5 | Server state (fetching, caching, syncing) |
 | Zustand | v5 | Client state (auth, app settings) |
 | shadcn/ui | latest | Component library (Radix primitives) |
 | Tailwind CSS | v4 | Styling |
 | React Router | v8 | Routing with lazy code splitting |
 | Axios | latest | HTTP client with interceptors |
-| react-i18next | latest | Internationalization (FR/EN) |
+| react-i18next | latest | Internationalization (FR/EN/DE/ES) |
 | Recharts | v3 | Charts |
 | react-hook-form + Zod | latest | Form handling + validation |
 | Sonner | latest | Toast notifications |
@@ -30,9 +30,10 @@ src/
     ui/             shadcn/ui generated — DO NOT EDIT
     shared/         App-specific reusable components
   features/         Feature slices: api.ts + hooks.ts per domain
-  stores/           Zustand stores (auth-store.ts, app-store.ts)
+  stores/           Zustand stores (auth, app settings, profile, setup flow, connectivity, desktop update)
+  hooks/            Generic UI hooks (use-money, use-mobile, use-table-sort, ...)
   lib/              api-client.ts, utils.ts, constants.ts, query-client.ts
-  types/            api.ts (mirrors backend DTOs), app.ts (frontend-only types)
+  types/            api.ts (mirrors backend DTOs)
   demo/             Demo mode interceptor + mock data
   i18n/             i18next initialization
   main.tsx          Bootstrap + demo mode setup
@@ -164,7 +165,7 @@ The hooks are `useProviderStatus(id)`, `useProviderInitiate(id)`, `useProviderCo
 
 ## API client
 
-Single Axios instance in `frontend/src/lib/api-client.ts`:
+The app's Axios instance lives in `frontend/src/lib/api-client.ts` (the public setup wizard has its own interceptor-free client in `features/setup/api.ts`):
 
 ```typescript
 export const api = axios.create({
@@ -176,7 +177,7 @@ export const api = axios.create({
 
 ### 401 auto-refresh interceptor
 
-On 401, the interceptor calls `POST /api/auth/refresh` and retries the failed request. Concurrent 401s are queued and replayed after a single refresh.
+On 401, the interceptor calls `POST /api/auth/refresh` and retries the failed request. Only the unauthenticated `/auth/*` endpoints (`login`, `refresh`, `logout`, `desktop-bootstrap`, `desktop-autologin`, `mfa/verify`, `sso`, `activate/*`, matching the backend's `permit_all` routes), `POST /auth/change-password` (which returns 401 `BadCredentials` on a wrong current password without `REAUTH_FAILED`), and `REAUTH_FAILED` responses skip auto-refresh; authenticated `/auth/*` routes (MFA settings, sessions, username, sign-in methods) and bank connector `/*/auth/*` routes refresh normally, and all authenticated routes (including `change-password`) participate in offline connectivity detection. Concurrent 401s are marked `_retry` before queuing, replayed after a single refresh, and drained and rejected if refresh fails.
 
 ```typescript
 api.interceptors.response.use(
@@ -222,7 +223,7 @@ const DashboardPage = lazy(() =>
 
 - Imported via `@import "tailwindcss"` in `index.css`.
 - oklch color tokens for both light and dark themes (defined in `:root` and `.dark`).
-- Font: **Geist Variable** (`@fontsource-variable/geist`).
+- Fonts: **Libre Franklin Variable** (`@fontsource-variable/libre-franklin`, `--font-heading`) for the logo and headings, and **DM Sans Variable** (`@fontsource-variable/dm-sans`, `--font-sans` / `--font-mono`) for everything else (body text, tabular amounts, buttons, inputs, tables, charts). Never add a third family or load remote CDN fonts.
 - Radius scale from `--radius` base.
 
 ### shadcn/ui
@@ -234,9 +235,9 @@ Components in `components/ui/` are **generated** — avoid one-off product styli
 Text inputs, text buttons, tabs, dropdown menus, segmented controls, and pill filters should use the same readable CTA rhythm as the setup wizard:
 
 - Height: `h-10`
-- Horizontal padding: `px-8` for normal buttons, `px-4` for inputs/selects, `px-6` for dense segmented controls
+- Horizontal padding: `px-4` for buttons, `px-3.5` for inputs/selects (tab triggers are `h-8` inside their `min-h-10` list)
 - Font size: `text-sm`
-- Shape: **follow the shadcn theme radius, all derived from `--radius` in `index.css`.** Interactive text controls are `rounded-md` (buttons, filter chips, tabs/segmented items, menu items); their containers (segmented control, dropdown menu, popover) are `rounded-lg`. Never hardcode `rounded-full`, `rounded-xl`, or `rounded-2xl` on a text control or its container — a pill button next to `rounded-lg` cards reads as a foreign design system. `rounded-full` is reserved for avatars, switches, badges, and status dots; larger radii (`rounded-xl`/`rounded-2xl`/`rounded-4xl`) belong to cards and large surfaces only.
+- Shape: **follow the shadcn theme radius, all derived from `--radius` in `index.css`.** Buttons and inputs are `rounded-lg`; tab triggers and menu items are `rounded-md`; tab lists are `rounded-lg`; dropdown and select popovers are `rounded-xl`. Never hardcode `rounded-full`, `rounded-xl`, or `rounded-2xl` on a text control or its container — a pill button next to `rounded-lg` cards reads as a foreign design system. `rounded-full` is reserved for avatars, switches, badges, and status dots; larger radii (`rounded-xl`/`rounded-2xl`/`rounded-4xl`) belong to cards and large surfaces only.
 
 Avoid local `h-6`, `h-7`, `h-8`, `h-9`, `text-xs`, or narrow `px-2` overrides for text controls, and never re-pill a control with a `rounded-full` className that overrides the shadcn `Button`/`Tabs` primitive. OTP slots should follow the same readable `h-10` control rhythm unless a dense, space-constrained surface has a documented reason to shrink them. Reserve smaller sizing for pure icon buttons, badges, dense table data, chart labels, and non-interactive metadata.
 
@@ -268,7 +269,7 @@ component needs to become visible only when focused, such as a skip link.
 
 #### Page layout
 
-Top-level app pages should start flush with the main content column, not centered inside `mx-auto` wrappers. Use `PageHeader` so every page title carries the same date surtitle and action alignment as the dashboard. Empty pages that are the primary page state should center their `EmptyState` in the remaining viewport height; nested empty states inside cards or modals should stay compact.
+Top-level app pages should start flush with the main content column, not centered inside `mx-auto` wrappers. Use `PageHeader` so every page title carries the same date surtitle and action alignment as the dashboard. Sub-pages pass `back={{ to: '<logical-parent>' }}` to `PageHeader` (or render `<BackLink to="..." />` directly when mounted inside a parent section layout or standalone auth card) in every state (loading, error, not found) so the Back link stays top-left above the title and separate from right-hand actions. Cross-section callers can pass `{ state: buildBackState(location) }` from `@/lib/back-navigation`; `BackLink` validates `location.state.from` as an internal relative path before overriding the logical parent. An empty primary page state wraps its `EmptyState` in a `Card` (`design-guardrails.test.ts` refuses viewport-tall floating empty states).
 
 #### Color tokens — always semantic, never raw palette
 
@@ -283,7 +284,7 @@ All theme color tokens are defined in the `@theme` block of `frontend/src/index.
 | Primary action color | `text-primary` / `bg-primary` |
 | Destructive / error | `text-destructive` |
 
-**Exception:** intentional status colors (`text-green-*`, `text-red-*`, `text-amber-*`, etc.) are fine when used as semantic UI signals (sync status badges, financial gain/loss indicators). Always include dark-mode variants or use the `dark:` prefix for those.
+**Exception:** intentional green/red status colors are fine as semantic signals (sync status, gain/loss). Always include dark-mode variants. Amber, yellow, orange, violet and purple are refused by `design-guardrails.test.ts` outside its allowlist.
 
 ### Icons
 
@@ -294,10 +295,10 @@ Use icons from `@phosphor-icons/react` as direct JSX components (e.g., `<PencilS
 - react-i18next with FR (default), EN, DE, ES.
 - Translation files: `frontend/src/i18n/locales/{fr,en,de,es}.json` — identical key sets; when adding a key, add it to all four files.
 - Supported languages live in the `SUPPORTED_LOCALES` registry (`frontend/src/i18n/locales.ts`); selectors and `Intl` formatting derive from it — never hardcode language lists in components. Normalize raw tags with `resolveLocale()`.
-- Flat keys with feature-based grouping.
+- Keys are nested by feature (`common.errors.network`).
 - All user-visible text must use `useTranslation()` — no hardcoded strings in any language.
 - A label followed by a value renders through `t('common.labelColon', { label: t('…') })`, never `{t('…')}:`. French needs a space before the colon.
-- Counts use i18next plurals: the base key holds the singular, `_other` the plural, and the caller passes `count`.
+- Counts use i18next plurals (`_one` / `_other` suffixes, or the base key as singular), and the caller passes `count`.
 - French copy uses "vous", including imperatives ("Saisissez", "Réessayez").
 - Date/number formatting via `Intl.*` through the `frontend/src/lib/utils.ts` helpers (`formatDate`…), which resolve the active locale via `getLocale()`.
 - **Amounts go through `<CurrencyDisplay>` or `useMoney()` (`frontend/src/hooks/use-money.ts`), never through `Intl` directly.** Privacy mode blanks every amount on screen, so a figure formatted outside that path stays legible during a demo. The raw formatter is private for that reason, and `frontend/src/lib/money-guard.test.ts` fails the build on a hand-built currency format, a `€` in JSX, or an amount-shaped value printed bare. See [`docs/features/privacy-mode.md`](../features/privacy-mode.md).
@@ -305,7 +306,7 @@ Use icons from `@phosphor-icons/react` as direct JSX components (e.g., `<PencilS
 
 ## Types
 
-`frontend/src/types/api.ts` mirrors backend DTO records exactly (e.g., `AccountResponse`, `GoalProgressResponse`). When a backend DTO changes, update this file to match.
+`frontend/src/types/api.ts` mirrors backend DTO records exactly (e.g., `Account`, `GoalProgress`). When a backend DTO changes, update this file to match.
 
 ## Charts
 
@@ -321,7 +322,7 @@ A failed query on a tab renders `ErrorState`; pass `messageOnly` for the compact
 
 A destructive error banner (message, optional icon, optional dismiss) goes through `AlertBanner` (`components/shared/AlertBanner.tsx`); its `variant` picks the padding and shape of the older hand-rolled strings.
 
-A new native `<select>` goes through `NativeSelect` (`components/shared/NativeSelect.tsx`), which shares `Input`'s 40px height, border and fill. About ten older selects still use `SELECT_CONTROL_CLASS` or `rounded-xl` classes of their own. A date field goes through `DateInput`, which displays the user's date format. A range input takes the `range-input` class and sets `--range-fill` to its value's percentage.
+A new native `<select>` goes through `NativeSelect` (`components/shared/NativeSelect.tsx`), which shares `Input`'s 40px height, border and fill. A date field goes through `DateInput`, which displays the user's date format. A range input takes the `range-input` class and sets `--range-fill` to its value's percentage.
 
 ## Scripts
 
@@ -339,12 +340,12 @@ e2e specs (which need a browser) and fail. Keep unit tests under `src/`, e2e und
 
 ## Don'ts
 
-- **Never use raw palette classes** (`text-gray-*`, `bg-gray-*`) — always semantic tokens (`text-foreground`, `bg-muted`). The gray palette is remapped to blue.
+- **Never use raw palette classes** (`text-gray-*`, `bg-gray-*`) — always semantic tokens (`text-foreground`, `bg-muted`). Tailwind's `gray-*` palette is no longer remapped, so raw palette classes bypass the theme tokens and do not adapt to dark mode.
 - **Never create API functions in components** — all API calls go in `features/*/api.ts`.
 - **Never create hooks outside `features/`** — domain hooks live in `features/*/hooks.ts`. Only generic UI hooks (like `use-mobile`) go in `hooks/`.
 - **Never use Redux, Context, or global state for server data** — TanStack Query only.
-- **Never edit files in `components/ui/`** — these are shadcn/ui generated. Customize via theme tokens or the shadcn CLI. In particular, never inflate a primitive's radius away from the shadcn scale (e.g. `rounded-md`→`rounded-full` on `Button`, `rounded-lg`→`rounded-2xl` on `DropdownMenu`).
-- **Never hardcode `rounded-full` / `rounded-xl` / `rounded-2xl` on interactive text controls** (buttons, filter chips, tabs, segmented items, menu items) or use a `rounded-full` className to override a shadcn primitive. Shape follows the `--radius` theme: `rounded-md` for controls, `rounded-lg` for their containers. `rounded-full` is only for avatars, switches, badges, and status dots.
+- **Never edit files in `components/ui/`** — these are shadcn/ui generated. Customize via theme tokens or the shadcn CLI. In particular, never inflate a primitive's radius away from the shadcn scale (e.g. `rounded-lg`→`rounded-full` on `Button`, `rounded-lg`→`rounded-2xl` on `DropdownMenu`).
+- **Never hardcode `rounded-full` / `rounded-xl` / `rounded-2xl` on interactive text controls** (buttons, filter chips, tabs, segmented items, menu items) or use a `rounded-full` className to override a shadcn primitive. Shape follows the `--radius` theme and lives in the `components/ui` primitives. `rounded-full` is only for avatars, switches, badges, and status dots.
 - **Never use icon libraries other than `@phosphor-icons/react`.**
 - **Never hardcode user-visible strings** — always use `useTranslation()`.
 - **Never use CSS modules, styled-components, or inline style objects** — Tailwind only.
