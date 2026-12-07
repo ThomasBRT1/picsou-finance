@@ -224,6 +224,32 @@ export function usePortfolio() {
         const holdingsByAccount = await accountsApi.holdingsBatch(holdingAccounts.map(a => a.id))
         for (const account of holdingAccounts) {
           const holdings = holdingsByAccount[String(account.id)] ?? []
+          const euroFundRow = hasSyncedEuroFund(account)
+            && account.cashBalance != null && account.cashBalance > 0
+          if (holdings.length === 0 && !euroFundRow && account.currentBalanceEur > 0) {
+            // A balance-only contract (a synced life insurance known by its value alone): with no
+            // line, the backend values the account at its balance, so it gets one row of its own.
+            // An account whose euro fund gets the row below is left to it.
+            lines.push({
+              id: `balance-only-${account.id}`,
+              name: account.name,
+              ticker: null,
+              isCash: true,
+              quantity: 0,
+              accountId: account.id,
+              accountName: account.name,
+              accountType: account.type,
+              accountColor: account.color,
+              valueEur: account.currentBalanceEur,
+              costBasisEur: null,
+              averageBuyIn: null,
+              quoteCurrency: 'EUR',
+              pnlEur: null,
+              pnlPercent: null,
+              priceUpdatedAt: null,
+            })
+            continue
+          }
           for (const h of holdings) {
             lines.push({
               id: `${account.id}-${h.ticker}`,

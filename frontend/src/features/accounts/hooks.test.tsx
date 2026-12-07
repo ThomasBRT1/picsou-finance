@@ -784,6 +784,50 @@ describe('usePortfolio', () => {
     expect(prices).not.toHaveBeenCalled()
   })
 
+  it('shows a balance-only contract as one row worth its balance', async () => {
+    list.mockResolvedValue([
+      { id: 21, name: 'Vivaccio', type: 'ASSURANCE_VIE', provider: 'La Banque Postale', isManual: false, color: '#000', currentBalanceEur: 1234.5 },
+      { id: 22, name: 'Empty PEA', type: 'PEA', color: '#000', currentBalanceEur: 0 },
+      { id: 23, name: 'PEA', type: 'PEA', color: '#000', currentBalanceEur: 600 },
+    ])
+    holdingsBatch.mockResolvedValue({
+      21: [],
+      22: [],
+      23: [{
+        ticker: 'CW8', name: 'MSCI World', quantity: 1, averageBuyIn: null, currentPrice: 600,
+        quoteCurrency: 'EUR', currentValueEur: 600, costBasisEur: null, pnlEur: null,
+        pnlPercent: null, priceUpdatedAt: null,
+      }],
+    })
+    prices.mockResolvedValue({})
+
+    const { result } = renderHook(() => usePortfolio(), { wrapper: makeWrapper() })
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    const rows = result.current.data ?? []
+    expect(rows.filter(line => line.accountId === 21)).toEqual([
+      expect.objectContaining({
+        id: 'balance-only-21', name: 'Vivaccio', accountType: 'ASSURANCE_VIE', isCash: true, ticker: null, valueEur: 1234.5,
+      }),
+    ])
+    // An empty account adds no zero row, and an account with lines keeps only its lines.
+    expect(rows.filter(line => line.accountId === 22)).toEqual([])
+    expect(rows.filter(line => line.accountId === 23).map(line => line.id)).toEqual(['23-CW8'])
+  })
+
+  it('leaves a contract whose euro fund has its own row to that row', async () => {
+    list.mockResolvedValue([
+      { id: 31, name: 'AV CE', type: 'ASSURANCE_VIE', isManual: false, isInsurerContract: true, color: '#000', currentBalanceEur: 500, cashBalance: 500 },
+      { id: 32, name: 'AV CE legacy', type: 'ASSURANCE_VIE', isManual: false, isInsurerContract: true, color: '#000', currentBalanceEur: 700, cashBalance: null },
+    ])
+    holdingsBatch.mockResolvedValue({ 31: [], 32: [] })
+
+    const { result } = renderHook(() => usePortfolio(), { wrapper: makeWrapper() })
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    expect((result.current.data ?? []).map(line => line.id).sort()).toEqual(['balance-only-32', 'per-euro-fund-31'])
+  })
+
   it('leaves loans and credit cards out of the Euros cash line', async () => {
     list.mockResolvedValue([
       { id: 2, name: 'Checking', type: 'CHECKING', color: '#000', currentBalanceEur: 1500 },
