@@ -815,6 +815,34 @@ describe('usePortfolio', () => {
     expect(rows.filter(line => line.accountId === 23).map(line => line.id)).toEqual(['23-CW8'])
   })
 
+  it('splits a balance-only contract into its euro fund and the rest', async () => {
+    list.mockResolvedValue([
+      { id: 41, name: 'Vivaccio', type: 'ASSURANCE_VIE', isManual: false, color: '#000', currentBalanceEur: 1000, cashBalance: 750 },
+      { id: 42, name: 'Euro only', type: 'ASSURANCE_VIE', isManual: false, color: '#000', currentBalanceEur: 500, cashBalance: 500 },
+      // A euro fund above the balance never shows more than the contract is worth.
+      { id: 43, name: 'Stale', type: 'ASSURANCE_VIE', isManual: false, color: '#000', currentBalanceEur: 300, cashBalance: 900 },
+    ])
+    holdingsBatch.mockResolvedValue({ 41: [], 42: [], 43: [] })
+    prices.mockResolvedValue({})
+
+    const { result } = renderHook(() => usePortfolio(), { wrapper: makeWrapper() })
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    const rows = result.current.data ?? []
+    expect(rows.filter(line => line.accountId === 41)).toEqual([
+      expect.objectContaining({
+        id: 'balance-only-euro-fund-41', nameKey: 'accounts.lifeEuroFundBalance', ticker: 'EUR', isCash: true, valueEur: 750,
+      }),
+      expect.objectContaining({ id: 'balance-only-41', name: 'Vivaccio', ticker: null, valueEur: 250 }),
+    ])
+    expect(rows.filter(line => line.accountId === 42).map(line => [line.id, line.valueEur])).toEqual([
+      ['balance-only-euro-fund-42', 500],
+    ])
+    expect(rows.filter(line => line.accountId === 43).map(line => [line.id, line.valueEur])).toEqual([
+      ['balance-only-euro-fund-43', 300],
+    ])
+  })
+
   it('leaves a contract whose euro fund has its own row to that row', async () => {
     list.mockResolvedValue([
       { id: 31, name: 'AV CE', type: 'ASSURANCE_VIE', isManual: false, isInsurerContract: true, color: '#000', currentBalanceEur: 500, cashBalance: 500 },

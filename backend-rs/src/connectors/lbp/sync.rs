@@ -245,6 +245,8 @@ struct AccountData {
     next_due_date: Option<NaiveDate>,
     transactions: Option<Vec<TransactionData>>,
     snapshot_complete: Option<bool>,
+    /// A life-insurance contract's euro-fund part of its balance, when the sidecar read it.
+    euro_fund: Option<Decimal>,
 }
 
 /// `amount` is signed: negative is an outflow.
@@ -763,6 +765,7 @@ struct PreparedAccount {
     card_nature: Option<CardNature>,
     next_due_date: Option<NaiveDate>,
     transactions: Vec<PreparedTransaction>,
+    euro_fund: Option<Decimal>,
 }
 
 struct PreparedTransaction {
@@ -816,6 +819,12 @@ fn prepare(fetched: AccountsSnapshot) -> Result<Prepared, SyncError> {
             if account.transactions.as_ref().is_some_and(|t| !t.is_empty()) {
                 return Err(invalid("a life-insurance contract with transactions"));
             }
+            // The euro fund is a part of the balance, never more and never negative.
+            if account.euro_fund.is_some_and(|fund| fund < Decimal::ZERO || fund > balance) {
+                return Err(invalid("a life-insurance euro fund outside its balance"));
+            }
+        } else if account.euro_fund.is_some() {
+            return Err(invalid("a euro fund on an account that is not a life-insurance contract"));
         }
         let card_nature = if account_type == AccountType::CreditCard {
             nature_of(account.card_nature.as_deref())?
@@ -830,6 +839,7 @@ fn prepare(fetched: AccountsSnapshot) -> Result<Prepared, SyncError> {
             card_nature,
             next_due_date: account.next_due_date,
             transactions: prepare_transactions(account.transactions.unwrap_or_default())?,
+            euro_fund: account.euro_fund,
         });
     }
     let mut unsupported = Vec::new();
@@ -986,6 +996,11 @@ async fn upsert_account(
     account.currency = "EUR".to_owned();
     account.is_manual = false;
     account.current_balance = data.balance;
+    if data.account_type == AccountType::AssuranceVie {
+        // Display only: with no holding, the contract is valued at its balance. An unknown
+        // euro fund clears a stale one rather than keeping a figure no longer read.
+        account.cash_balance = data.euro_fund;
+    }
     account.last_synced_at = Some(synced_at);
     if let Some(nature) = data.card_nature {
         // Same shape as the Amex card: what is still to be debited, and when. The card is never

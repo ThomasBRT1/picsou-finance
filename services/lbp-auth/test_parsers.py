@@ -156,6 +156,18 @@ class AccountCardsTest(unittest.TestCase):
         self.assertEqual(contract["externalId"], hashlib.sha1(b"00000000009").hexdigest())
         self.assertEqual(unsupported, [])
 
+    def test_a_life_insurance_card_keeps_its_contract_link(self):
+        accounts = parsers.parse_account_cards(
+            fixtures.SYNTHESE_EP_WITH_LINKED_LIFE_INSURANCE_HTML, []
+        )
+
+        self.assertEqual(
+            accounts[2]["contractEntry"],
+            "https://voscomptesenligne.labanquepostale.fr" + fixtures.CONTRACT_ENTRY
+            + "?entree=1&nsi.identifiantContrat=C000000009&nsi.codeProduit=P01",
+        )
+        self.assertEqual(accounts[2]["kind"], "LIFE_INSURANCE")
+
     def test_the_other_life_insurance_names_are_recognised(self):
         for name in ("Cachemire 2", "Excelium", "Easiovie", "Assurance vie"):
             with self.subTest(name=name):
@@ -426,3 +438,70 @@ class MoneyTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ContractPagesTest(unittest.TestCase):
+    def test_each_page_hands_over_the_way_the_browser_does(self):
+        cases = [
+            (fixtures.REPOSITION_PAGE, ("../../securite/authentification/initialiser-identif.ea", None)),
+            (fixtures.TOP_REPLACE_PAGE, ("../../../canalXHTML/sso/nsi/init-nsi.ea", None)),
+            (fixtures.CONTRACT_FRAME_PAGE, ("routage-nsi.ea", None)),
+            (
+                fixtures.ROUTING_PAGE,
+                (
+                    "https://voscomptesenligne.labanquepostale.fr/ws_nsi/routing/v1/pointEntreeQ44/assuranceVie",
+                    {"codeCanal": "WEB", "identifiantContrat": "C000000009", "codeProduit": "P01&X"},
+                ),
+            ),
+            ('<html><a href="suite.ea?x=1">suite</a></html>', ("suite.ea?x=1", None)),
+            ("<html><body>rien</body></html>", None),
+            (fixtures.CONTRACT_APP_PAGE, None),
+        ]
+        for page, expected in cases:
+            with self.subTest(page=page[:40]):
+                self.assertEqual(parsers.contract_next_hop(page), expected)
+
+    def test_a_large_page_does_not_hand_over_through_a_stray_link(self):
+        page = "<html>" + "x" * 6000 + '<a href="ailleurs.ea">menu</a></html>'
+
+        self.assertIsNone(parsers.contract_next_hop(page))
+
+
+class EuroShareTest(unittest.TestCase):
+    def details(self, text: str) -> object:
+        import json
+
+        return json.loads(text, parse_float=Decimal, parse_int=Decimal)
+
+    def test_the_euro_categories_against_every_category(self):
+        euro, total = parsers.parse_euro_share(
+            self.details(fixtures.contract_details("300.00", "700.00"))
+        )
+
+        self.assertEqual((euro, total), (Decimal("300.00"), Decimal("1000.00")))
+
+    def test_an_all_euro_contract(self):
+        euro, total = parsers.parse_euro_share(self.details(fixtures.contract_details("1234.56")))
+
+        self.assertEqual(euro, total)
+
+    def test_a_breakdown_that_moved_fails(self):
+        for broken in (
+            fixtures.contract_details("300.00", "700.00", currency="USD"),
+            fixtures.contract_details("0"),
+            fixtures.contract_details("-1.00", "10.00"),
+            '{"detailsSupportContratAssuranceList": []}',
+            '{"detailsSupportContratAssuranceList": [{"rubriques": [{"libelleRubrique": "Formule", "montantRubrique": 5, "deviseRubrique": "EUR"}]}]}',
+            '{"detailsSupportContratAssuranceList": [{"rubriques": [{"classesActifs": [{"libelleClasseActif": "Support(s) en Euros", "supports": [{"montant": 5}]}]}]}]}',
+            '{"autre": 1}',
+            "[]",
+        ):
+            with self.subTest(broken=broken[:60]), self.assertRaises(parsers.FormatError):
+                parsers.parse_euro_share(self.details(broken))
+
+    def test_a_json_shape_keeps_keys_and_drops_values(self):
+        self.assertEqual(
+            parsers.json_shape('{"a": {"b": "Vivaccio", "c": 1234.56, "d": [true, null]}}'),
+            "{a:{b:str,c:num,d:[2xbool]}}",
+        )
+        self.assertEqual(parsers.json_shape("<html>"), "not-json bytes=6")

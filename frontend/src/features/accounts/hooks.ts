@@ -228,11 +228,15 @@ export function usePortfolio() {
             && account.cashBalance != null && account.cashBalance > 0
           if (holdings.length === 0 && !euroFundRow && account.currentBalanceEur > 0) {
             // A balance-only contract (a synced life insurance known by its value alone): with no
-            // line, the backend values the account at its balance, so it gets one row of its own.
-            // An account whose euro fund gets the row below is left to it.
-            lines.push({
-              id: `balance-only-${account.id}`,
-              name: account.name,
+            // line, the backend values the account at its balance, so it gets rows of its own.
+            // An account whose euro fund gets the row below is left to it. When the sync read the
+            // contract's euro-fund part (`cashBalance`, never above the balance), that part gets
+            // the euro-fund row and the rest keeps the contract's name.
+            const euroFund = account.type === 'ASSURANCE_VIE' && account.cashBalance != null
+              ? Math.min(Math.max(account.cashBalance, 0), account.currentBalanceEur)
+              : 0
+            const rest = Math.round((account.currentBalanceEur - euroFund) * 100) / 100
+            const row = {
               ticker: null,
               isCash: true,
               quantity: 0,
@@ -240,14 +244,26 @@ export function usePortfolio() {
               accountName: account.name,
               accountType: account.type,
               accountColor: account.color,
-              valueEur: account.currentBalanceEur,
               costBasisEur: null,
               averageBuyIn: null,
               quoteCurrency: 'EUR',
               pnlEur: null,
               pnlPercent: null,
               priceUpdatedAt: null,
-            })
+            }
+            if (euroFund > 0) {
+              lines.push({
+                ...row,
+                id: `balance-only-euro-fund-${account.id}`,
+                name: account.name,
+                nameKey: euroFundLabelKey(account),
+                ticker: 'EUR',
+                valueEur: euroFund,
+              })
+            }
+            if (rest > 0) {
+              lines.push({ ...row, id: `balance-only-${account.id}`, name: account.name, valueEur: rest })
+            }
             continue
           }
           for (const h of holdings) {

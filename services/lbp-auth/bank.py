@@ -18,7 +18,8 @@ import re
 import time
 import uuid
 from typing import Any, Protocol
-from urllib.parse import parse_qs, urljoin, urlparse, urlsplit
+from decimal import ROUND_HALF_EVEN, Decimal
+from urllib.parse import parse_qs, quote, urljoin, urlparse, urlsplit
 
 import httpx
 from fastapi import HTTPException
@@ -96,6 +97,10 @@ SYNTHESE_EP = "/voscomptes/canalXHTML/comptesCommun/synthese_ep/afficheSyntheseE
 RELEVE_CCP = "/voscomptes/canalXHTML/CCP/releves_ccp/init-releve_ccp.ea"
 RELEVE_CNE = "/voscomptes/canalXHTML/CNE/releveCNE/init-releve_cne.ea"
 FRAME_CNE = "/voscomptes/canalXHTML/CNE/releveCNE/frame-releve_cne.ea"
+# The contract application's breakdown by support category (observed 2026-12).
+CONTRACT_DETAILS = "/ws_nsi/api/v2/assurance/valorisations/contrats/"
+# The card link reaches the application in 11 hops; a few spare.
+CONTRACT_MAX_HOPS = 15
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -804,10 +809,129 @@ class HttpxBankClient:
                 raise HTTPException(status_code=502, detail="UPSTREAM_UNAVAILABLE")
             account["transactions"] = parsers.parse_transactions(response.text)
 
+        # Last, after every statement: the contract pages reposition the bank session.
+        for account in accounts:
+            if account["kind"] == "LIFE_INSURANCE":
+                account["euroFund"] = await self._euro_fund(
+                    client, account.get("contractEntry"), account["balance"]
+                )
+
         return {
             "accounts": [self._normalized(account) for account in accounts],
             "unsupported": unsupported,
         }
+
+    async def _euro_fund(
+        self, client: httpx.AsyncClient, entry: str | None, balance: Decimal
+    ) -> Decimal | None:
+        """The part of a contract's balance held in euro funds, or ``None`` when unknown.
+
+        Read from the contract application's breakdown by support category and
+        applied to the card's balance, so it never exceeds the value imported.
+        Optional detail: any failure leaves it unknown and never fails the sync.
+        Logs carry the step and status only, never an amount or identifier.
+        """
+        if not entry:
+            log.warning("La Banque Postale life-insurance card has no contract link")
+            return None
+        try:
+            app_url = await self._open_contract_app(client, entry)
+            if app_url is None:
+                return None
+            query = parse_qs(urlsplit(app_url).query)
+            contract = (query.get("identifiantContrat") or [""])[0]
+            product = (query.get("codeProduit") or [""])[0]
+            if not contract or not product:
+                log.warning("La Banque Postale contract application opened without its contract")
+                return None
+            response = await client.get(
+                f"{CONTRACT_DETAILS}{quote(contract, safe='')}/details/{quote(product, safe='')}",
+                follow_redirects=False,
+                headers={"Accept": "application/json, text/plain, */*"},
+            )
+            if response.status_code != 200:
+                log.warning(
+                    "La Banque Postale contract breakdown read failed status=%s",
+                    response.status_code,
+                )
+                return None
+            try:
+                breakdown = json.loads(response.text, parse_float=Decimal, parse_int=Decimal)
+                euro, total = parsers.parse_euro_share(breakdown)
+            except (ValueError, parsers.FormatError):
+                log.warning(
+                    "La Banque Postale contract breakdown did not parse shape=%s",
+                    parsers.json_shape(response.text),
+                )
+                return None
+        except HTTPException as exc:
+            # The origin guard refused a hop off the bank's domain.
+            log.warning("La Banque Postale contract pages refused detail=%s", exc.detail)
+            return None
+        except httpx.HTTPError as exc:
+            log.warning("La Banque Postale contract pages unreachable error=%s", type(exc).__name__)
+            return None
+        log.info(
+            "La Banque Postale contract breakdown read euro=%s",
+            "all" if euro >= total else ("none" if euro == 0 else "part"),
+        )
+        if euro == 0:
+            # No class recognised as a euro fund: name them, so a renamed one shows.
+            log.info(
+                "La Banque Postale contract breakdown classes=%s",
+                parsers.class_labels(breakdown),
+            )
+        if euro >= total:
+            return balance
+        return (balance * euro / total).quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN)
+
+    async def _open_contract_app(self, client: httpx.AsyncClient, entry: str) -> str | None:
+        """Follows the card's link the way the browser does, up to the contract application.
+
+        Server redirects, script redirects, the routing frame and its hidden form:
+        only GETs, and the one POST the bank's page submits by itself on load.
+        Every hop stays on the bank's domain (the client's request hook enforces it).
+        """
+        url = urljoin(BASE + "/", entry)
+        form: dict[str, str] | None = None
+        for hop in range(1, CONTRACT_MAX_HOPS + 1):
+            if not _is_bank_document_url(url):
+                log.warning("La Banque Postale contract pages left the bank at hop=%s", hop)
+                return None
+            if form is not None:
+                response = await client.post(url, data=form, follow_redirects=False)
+            else:
+                response = await client.get(url, follow_redirects=False)
+            form = None
+            location = response.headers.get("location", "")
+            if response.status_code in (301, 302, 303, 307, 308) and location:
+                url = urljoin(url, location)
+                continue
+            if response.status_code != 200:
+                log.warning(
+                    "La Banque Postale contract pages answered hop=%s path=%s status=%s",
+                    hop,
+                    _log_path(url),
+                    response.status_code,
+                )
+                return None
+            if "formAccesCompte" in response.text:
+                log.warning("La Banque Postale contract pages asked to log in again hop=%s", hop)
+                return None
+            if urlsplit(url).path.endswith(parsers.CONTRACT_APP_PATH):
+                return url
+            onward = parsers.contract_next_hop(response.text)
+            if onward is None:
+                log.warning(
+                    "La Banque Postale contract pages stopped hop=%s path=%s",
+                    hop,
+                    _log_path(url),
+                )
+                return None
+            target, form = onward
+            url = urljoin(url, target)
+        log.warning("La Banque Postale contract pages did not end within %s hops", CONTRACT_MAX_HOPS)
+        return None
 
     # ─── plumbing ────────────────────────────────────────────────────────────
 
@@ -890,6 +1014,8 @@ class HttpxBankClient:
             "nextDueDate": None,
             "transactions": account["transactions"],
             "snapshotComplete": True,
+            # A life-insurance contract's euro-fund part of its balance, when known.
+            "euroFund": None if account.get("euroFund") is None else str(account["euroFund"]),
         }
 
 

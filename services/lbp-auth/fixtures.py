@@ -174,3 +174,76 @@ STATEMENT_HTML = """
   </tr>
 </table>
 """
+
+# The same contract card with its link into the contract pages (observed 2026-12):
+# the bank's entry point, carrying the contract coordinates as `nsi.*` parameters.
+CONTRACT_ENTRY = (
+    "/voscomptes/canalXHTML/securite/authentification/recupererPointEntree-identif.ea"
+)
+LINKED_LIFE_INSURANCE_CARD = LIFE_INSURANCE_CARD.replace(
+    '<div class="cartridge">',
+    '<div class="cartridge"><a class="cartouche" href="https://voscomptesenligne.labanquepostale.fr'
+    + CONTRACT_ENTRY
+    + '?entree=1&amp;nsi.identifiantContrat=C000000009&amp;nsi.codeProduit=P01"'
+    ' onclick="redirigerVersPopinOuPage(this)">',
+)
+
+SYNTHESE_EP_WITH_LINKED_LIFE_INSURANCE_HTML = SYNTHESE_EP_HTML.replace(
+    "</ul>", LINKED_LIFE_INSURANCE_CARD + "</ul>"
+)
+
+# The pages between the card link and the contract application, cut to what
+# hands over to the next one.
+REPOSITION_PAGE = (
+    '<html><body><script>const urlRedirection = "../../securite/authentification/'
+    'initialiser-identif.ea"; redirigerUrl(urlRedirection);</script>'
+    '<a href="../../securite/authentification/initialiser-identif.ea" target="_top">ici</a>'
+    "</body></html>"
+)
+TOP_REPLACE_PAGE = (
+    '<html><body><script>top.location.replace("../../../canalXHTML/sso/nsi/init-nsi.ea");'
+    "</script></body></html>"
+)
+CONTRACT_FRAME_PAGE = (
+    "<html><head><title>Assurance Vie - La Banque Postale</title></head><body>"
+    '<iframe id="ifrm1" src="routage-nsi.ea"></iframe></body></html>'
+)
+ROUTING_PAGE = (
+    "<html><head><title>Formulaire de routage</title></head><body>"
+    '<form id="routageForm" name="routageForm" method="post" '
+    'action="https://voscomptesenligne.labanquepostale.fr/ws_nsi/routing/v1/pointEntreeQ44/assuranceVie">'
+    '<input type="hidden" id="codeCanalHidden" name="codeCanal" value="WEB">'
+    '<input type="hidden" id="identifiantContratHidden" name="identifiantContrat" value="C000000009">'
+    '<input type="hidden" id="codeProduitHidden" name="codeProduit" value="P01&amp;X">'
+    "</form><script>function submit() { document.routageForm.submit(); }</script>"
+    "</body></html>"
+)
+CONTRACT_APP_PAGE = (
+    '<html><head><base href="/ws_nsi/nsi/" id="basehref"></head>'
+    '<body><nsi-root></nsi-root><script src="main-ABCDEF.js" type="module"></script></body></html>'
+)
+
+
+def contract_details(euro: str, units: str | None = None, currency: str = "EUR") -> str:
+    """A contract breakdown answer (structure captured live 2026-12): one formula with
+    a euro-fund class and, optionally, a unit-linked one. Synthetic names and amounts."""
+
+    def support(name: str, amount: str) -> str:
+        return (
+            f'{{"libelleSupport": "{name}", "codeISIN": null, "dateValorisation": "01/12/2026", '
+            f'"montant": {amount}, "deviseMontant": "{currency}", "repartition": "50,0"}}'
+        )
+
+    classes = [f'{{"libelleClasseActif": "Support(s) en Euros", "supports": [{support("Fonds euros", euro)}]}}']
+    if units is not None:
+        classes.append(
+            '{"libelleClasseActif": "Unités de compte", "supports": ['
+            + support("Fonds actions A", units) + ", " + support("Fonds actions B", "0")
+            + "]}"
+        )
+    return (
+        '{"ongletCompartimentValorisationGraphiques": [], '
+        '"detailsSupportContratAssuranceList": [{"code": null, "libelle": "Contrat", '
+        '"rubriques": [{"libelleRubrique": "Formule Synthetique", "codeRubrique": "AVEC_FORMULE", '
+        '"montantRubrique": 1, "deviseRubrique": "EUR", "classesActifs": [' + ", ".join(classes) + "]}]}]}"
+    )

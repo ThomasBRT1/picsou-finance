@@ -25,6 +25,9 @@ class FakeBank:
         self.statement_html = fixtures.STATEMENT_HTML
         self.synthese_ccp_html = fixtures.SYNTHESE_CCP_HTML
         self.synthese_ep_html = fixtures.SYNTHESE_EP_HTML
+        self.details = httpx.Response(200, text=fixtures.contract_details("300.00", "700.00"))
+        self.routing_form: dict | None = None
+        self.contract_hops = 0
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -88,6 +91,36 @@ class FakeBank:
 
         if path == bank.SYNTHESE_EP:
             return httpx.Response(200, text=self.synthese_ep_html)
+
+        auth = "/voscomptes/canalXHTML/securite/authentification/"
+        if path == fixtures.CONTRACT_ENTRY:
+            self.contract_hops += 1
+            if query.get("nsi.identifiantContrat") != "C000000009":
+                raise AssertionError("the card link was not followed as is")
+            return httpx.Response(302, headers={"location": auth + "repositionnerCheminCourant-identif.ea"})
+        if path == auth + "repositionnerCheminCourant-identif.ea":
+            return httpx.Response(200, text=fixtures.REPOSITION_PAGE)
+        if path == auth + "initialiser-identif.ea":
+            return httpx.Response(200, text=fixtures.TOP_REPLACE_PAGE)
+        if path == "/voscomptes/canalXHTML/sso/nsi/init-nsi.ea":
+            return httpx.Response(200, text=fixtures.CONTRACT_FRAME_PAGE)
+        if path == "/voscomptes/canalXHTML/sso/nsi/routage-nsi.ea":
+            return httpx.Response(200, text=fixtures.ROUTING_PAGE)
+        if path == "/ws_nsi/routing/v1/pointEntreeQ44/assuranceVie" and request.method == "POST":
+            self.routing_form = {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
+            return httpx.Response(
+                302,
+                headers={
+                    "location": "/ws_nsi/nsi/consultation"
+                    "?identifiantContrat=C000000009&codeProduit=P01&lbpRtgKey=k"
+                },
+            )
+        if path == "/ws_nsi/nsi/consultation":
+            return httpx.Response(200, text=fixtures.CONTRACT_APP_PAGE)
+        if path == "/ws_nsi/api/v2/assurance/valorisations/contrats/C000000009/details/P01":
+            if isinstance(self.details, Exception):
+                raise self.details
+            return self.details
 
         if path in (bank.RELEVE_CCP, bank.RELEVE_CNE, bank.FRAME_CNE):
             return httpx.Response(200, text=self.statement_html)
@@ -195,6 +228,103 @@ class BankTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(contract["transactions"], [])
         self.assertTrue(contract["snapshotComplete"])
         self.assertEqual(snapshot["unsupported"], [])
+
+    async def contract(self) -> dict:
+        self.fake.synthese_ep_html = fixtures.SYNTHESE_EP_WITH_LINKED_LIFE_INSURANCE_HTML
+        state = await self.login()
+        snapshot = await self.client.accounts(state)
+        return next(a for a in snapshot["accounts"] if a["kind"] == "LIFE_INSURANCE")
+
+    async def test_a_contract_euro_fund_is_its_share_of_the_card_balance(self):
+        contract = await self.contract()
+
+        # 300 of 1 000 in euro funds, applied to the card's 2 500.00.
+        self.assertEqual(contract["euroFund"], "750.00")
+        self.assertEqual(contract["balance"], "2500.00")
+        self.assertEqual(
+            self.fake.routing_form,
+            {"codeCanal": "WEB", "identifiantContrat": "C000000009", "codeProduit": "P01&X"},
+        )
+
+    async def test_an_all_euro_contract_is_all_euro_fund(self):
+        self.fake.details = httpx.Response(200, text=fixtures.contract_details("1234.56"))
+
+        contract = await self.contract()
+
+        self.assertEqual(contract["euroFund"], "2500.00")
+
+    async def test_an_all_unit_linked_contract_has_no_euro_fund(self):
+        self.fake.details = httpx.Response(200, text=fixtures.contract_details("0", "1000.00"))
+
+        with self.assertLogs("lbp-auth", "INFO") as logs:
+            contract = await self.contract()
+
+        self.assertEqual(contract["euroFund"], "0.00")
+        # The classes are named, so a renamed euro-fund class shows; never an amount.
+        line = next(l for l in logs.output if "breakdown classes=" in l)
+        self.assertIn("'Support(s) en Euros','Unités de compte'", line)
+        self.assertNotIn("1000", line)
+
+    async def test_an_unreadable_breakdown_leaves_the_euro_fund_unknown(self):
+        for details in (
+            httpx.Response(404, json={"errorCode": "x", "message": "y", "code": "z"}),
+            httpx.Response(200, text=fixtures.contract_details("300.00", "700.00", currency="USD")),
+            httpx.Response(200, text='{"autre": []}'),
+            httpx.Response(200, text="<html>maintenance</html>"),
+            httpx.ConnectError("boom"),
+        ):
+            with self.subTest(details=details):
+                self.fake.details = details
+
+                contract = await self.contract()
+
+                self.assertIsNone(contract["euroFund"])
+                self.assertEqual(contract["balance"], "2500.00")
+
+    async def test_contract_pages_leaving_the_bank_leave_the_euro_fund_unknown(self):
+        original = self.fake.__call__
+
+        def elsewhere(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/voscomptes/canalXHTML/sso/nsi/init-nsi.ea":
+                return httpx.Response(302, headers={"location": "https://assureur.example/contrat"})
+            return original(request)
+
+        self.client = bank.HttpxBankClient(transport=httpx.MockTransport(elsewhere))
+
+        with self.assertLogs("lbp-auth", "WARNING") as logs:
+            contract = await self.contract()
+
+        self.assertIsNone(contract["euroFund"])
+        self.assertTrue(any("left the bank" in line for line in logs.output))
+
+    async def test_the_euro_fund_logs_never_carry_amounts_or_identifiers(self):
+        self.fake.details = httpx.Response(200, text='{"detailsSupportContratAssuranceList": [{"rubriques": [{"libelleRubrique": "Support(s) en Euros", "montantRubrique": 1234.56}]}]}')
+
+        with self.assertLogs("lbp-auth", "WARNING") as logs:
+            contract = await self.contract()
+
+        self.assertIsNone(contract["euroFund"])
+        output = " ".join(logs.output)
+        self.assertIn("did not parse shape=", output)
+        for value in ("1234.56", "C000000009", "P01", "Euros"):
+            self.assertNotIn(value, output)
+
+    async def test_a_contract_without_its_link_has_no_euro_fund(self):
+        self.fake.synthese_ep_html = fixtures.SYNTHESE_EP_WITH_LIFE_INSURANCE_HTML
+        state = await self.login()
+
+        snapshot = await self.client.accounts(state)
+
+        contract = next(a for a in snapshot["accounts"] if a["kind"] == "LIFE_INSURANCE")
+        self.assertIsNone(contract["euroFund"])
+        self.assertEqual(self.fake.contract_hops, 0)
+
+    async def test_other_accounts_carry_no_euro_fund(self):
+        state = await self.login()
+
+        snapshot = await self.client.accounts(state)
+
+        self.assertTrue(all(a["euroFund"] is None for a in snapshot["accounts"]))
 
     async def test_another_linkless_product_is_listed_as_unsupported(self):
         self.fake.synthese_ep_html = fixtures.SYNTHESE_EP_WITH_OTHER_PRODUCT_HTML

@@ -1,6 +1,6 @@
 # Feature: La Banque Postale sync (sidecar, replaces Enable Banking)
 
-> Last updated: 2026-12-07 (savings-only members, unsupported products, parse diagnostics)
+> Last updated: 2026-12-07 (savings-only members, unsupported products, parse diagnostics, life-insurance euro fund)
 > Status: 🟢 **Live-validated by the author on a test stack; the maintainer's
 > live run is still pending.** In November 2026 the bank moved its login to a
 > new app that shows the strong-authentication screens in place; see
@@ -106,6 +106,42 @@ number or balance fails closed. The backend imports it as an `ASSURANCE_VIE`
 account with no holding, whose valuation is the balance itself
 (`valuation_with_holdings`); a negative balance or any transaction on it refuses
 the snapshot.
+
+Euro fund. The card links into the bank's contract application ("NSI") through
+`…/securite/authentification/recupererPointEntree-identif.ea?entree=…&nsi.*`
+(the contract coordinates). The browser then goes through server redirects,
+small pages that redirect by script (`urlRedirection`, `top.location.replace`),
+`…/sso/nsi/init-nsi.ea`, whose frame `routage-nsi.ea` submits a hidden
+`routageForm` on load (POST `/ws_nsi/routing/v1/pointEntreeQ44/assuranceVie`),
+and lands on `/ws_nsi/nsi/consultation?identifiantContrat=…&codeProduit=…`, an
+Angular application (captured live 2026-12, 11 hops). The sidecar follows the same
+chain (`parsers.contract_next_hop`; GETs plus that one POST the page submits by
+itself, every hop on the bank's domain, at most 15), then reads
+`GET /ws_nsi/api/v2/assurance/valorisations/contrats/{identifiantContrat}/details/{codeProduit}`
+with the session cookies. Its `detailsSupportContratAssuranceList[].rubriques[]`
+are the contract's formulas ("Formule Vivaccio Ambre", code `AVEC_FORMULE`), each
+with `classesActifs[]` (the "Catégorie de support" rows, "Support(s) en Euros")
+holding `supports[]` with `montant` and `deviseMontant` (captured live 2026-12).
+`parsers.parse_euro_share` sums `montant` over every support (the total) and over
+those of a class whose `libelleClasseActif` says "euro(s)". When no class is
+recognised as euros, one `INFO` line names the classes (labels only), so a
+renamed euro-fund class shows in the log.
+The sidecar sends `euroFund` = card balance × euro / total (the whole balance
+when everything is in euros), so it never exceeds the imported value even when
+the application's valuation date differs from the card's. Any failure (no link,
+a hop that leaves the bank or stops, a non-200 answer, an unexpected JSON shape,
+a non-EUR category) sends `euroFund: null` with one `WARN` line naming the step
+and status, never an amount or identifier: the euro fund is an optional detail
+and never fails the sync. The chain is read last, after every statement,
+because it repositions the bank session.
+
+The backend accepts `euroFund` on `ASSURANCE_VIE` only, between zero and the
+balance (anything else refuses the snapshot), and stores it in `cash_balance`
+on every sync, `null` included, so a figure that could no longer be read is
+cleared rather than kept stale. With no holding the valuation still uses the
+balance alone: `cash_balance` is display only. The Wealth list shows the euro
+fund as its own "Fonds euros" row and the rest under the contract's name (see
+[live-prices-holdings.md](live-prices-holdings.md)).
 
 `unsupported` lists the synthesis cards of the other products the sidecar does
 not import: a card whose product label is not a supported kind and that carries
@@ -446,8 +482,8 @@ The 108 sidecar tests pass in the published image.
 - A long-lived session: the bank logs the web session out after a few minutes of
   inactivity, so a sync after that window requires a new login + A2F. Keeping
   the session warm would need a scheduled request and is deliberately not done.
-- Card, loan and PER parsing, and the funds (units, euro fund) and history of a
-  life-insurance contract: only its value is imported.
+- Card, loan and PER parsing, and the unit-linked funds and history of a
+  life-insurance contract: only its value and its euro-fund part are imported.
 - History beyond roughly 90 days: the export and the monthly PDFs are not
   parsed.
 - Scheduled automatic re-authentication: no credentials are stored, so an expired

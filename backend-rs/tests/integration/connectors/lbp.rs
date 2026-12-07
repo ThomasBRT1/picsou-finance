@@ -473,6 +473,52 @@ async fn sync_imports_a_life_insurance_contract_as_its_balance() {
 }
 
 #[tokio::test]
+async fn sync_stores_a_life_insurance_euro_fund_and_clears_it_when_unknown() {
+    fn contract(euro_fund: Value) -> Value {
+        let mut contract = acct("4001", "LIFE_INSURANCE", Some("Vivaccio"), "12345.67");
+        contract["euroFund"] = euro_fund;
+        contract
+    }
+    async fn euro_fund(app: &picsou::testing::TestApp, member_id: i64) -> Option<Decimal> {
+        picsou::db::query_scalar(
+            "SELECT cash_balance FROM account \
+             WHERE member_id = $1 AND external_account_id = 'lbp_4001'",
+        )
+        .bind(member_id)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap()
+    }
+
+    let sidecar = MockServer::start().await;
+    answer(
+        &sidecar,
+        "/accounts",
+        json!({ "accounts": [contract(json!("3000.00"))], "unsupported": [] }),
+    )
+    .await;
+    let app = app_with_sidecar(URL, &sidecar).await;
+    let (client, member_id) = admin(&app).await;
+    store_lbp_session(&app, member_id, "plain-state").await;
+
+    let st = sync(&app, &client).await;
+    assert_eq!(st["syncStatus"], "SUCCESS");
+    assert_eq!(euro_fund(&app, member_id).await, Some(d("3000.00")));
+
+    // A later sync that could not read the breakdown drops the stale figure.
+    sidecar.reset().await;
+    answer(
+        &sidecar,
+        "/accounts",
+        json!({ "accounts": [contract(Value::Null)], "unsupported": [] }),
+    )
+    .await;
+    let st = sync(&app, &client).await;
+    assert_eq!(st["syncStatus"], "SUCCESS");
+    assert_eq!(euro_fund(&app, member_id).await, None);
+}
+
+#[tokio::test]
 async fn invalid_snapshots_fail_whole_and_recovery_marks_in_flight_failed() {
     let bad_snapshots = [
         json!({ "accounts": [], "unsupported": [] }),
@@ -483,6 +529,9 @@ async fn invalid_snapshots_fail_whole_and_recovery_marks_in_flight_failed() {
         json!({ "accounts": [{ "externalId": "1", "kind": "CURRENT_ACCOUNT", "name": "A", "balance": "10", "currency": "EUR", "transactions": [], "snapshotComplete": false }], "unsupported": [] }),
         json!({ "accounts": [acct("1", "LIFE_INSURANCE", Some("Vivaccio"), "-1.00")], "unsupported": [] }),
         json!({ "accounts": [{ "externalId": "1", "kind": "LIFE_INSURANCE", "name": "Vivaccio", "balance": "10", "currency": "EUR", "transactions": [tx("t1", "2026-11-01", "10", "VERSEMENT")], "snapshotComplete": true }], "unsupported": [] }),
+        json!({ "accounts": [{ "externalId": "1", "kind": "LIFE_INSURANCE", "name": "Vivaccio", "balance": "10", "currency": "EUR", "transactions": [], "snapshotComplete": true, "euroFund": "10.01" }], "unsupported": [] }),
+        json!({ "accounts": [{ "externalId": "1", "kind": "LIFE_INSURANCE", "name": "Vivaccio", "balance": "10", "currency": "EUR", "transactions": [], "snapshotComplete": true, "euroFund": "-0.01" }], "unsupported": [] }),
+        json!({ "accounts": [{ "externalId": "1", "kind": "LIVRET_A", "name": "Livret A", "balance": "10", "currency": "EUR", "transactions": [], "snapshotComplete": true, "euroFund": "5" }], "unsupported": [] }),
     ];
     for snap in bad_snapshots {
         let sidecar = MockServer::start().await;

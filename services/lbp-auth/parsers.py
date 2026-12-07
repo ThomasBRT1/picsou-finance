@@ -279,6 +279,159 @@ _LIFE_INSURANCE = re.compile(
 )
 
 
+
+def _contract_entry(block: str) -> str | None:
+    link = re.search(r'href="([^"]*recupererPointEntree[^"]*)"', block, re.I)
+    return html_module.unescape(link.group(1)) if link else None
+
+
+# ─── life-insurance contract pages ───────────────────────────────────────────
+#
+# A contract card links into the bank's contract application ("NSI", observed
+# 2026-12) through a chain of server redirects, small script-redirect pages, a
+# framed routing page whose hidden form the browser submits on load, and finally
+# the application at `/ws_nsi/nsi/consultation?identifiantContrat=…&codeProduit=…`.
+# Its JSON API then gives the contract's breakdown by support category.
+
+CONTRACT_APP_PATH = "/ws_nsi/nsi/consultation"
+
+_SCRIPT_REDIRECT = re.compile(
+    r"""location\.(?:replace|assign)\(\s*['"]([^'"]+\.ea(?:\?[^'"]*)?)['"]"""
+    r"""|location(?:\.href)?\s*=\s*['"]([^'"]+\.ea(?:\?[^'"]*)?)['"]"""
+    r"""|\bconst\s+urlRedirection\s*=\s*['"]([^'"]+\.ea(?:\?[^'"]*)?)['"]""",
+    re.I,
+)
+_ROUTING_FORM = re.compile(r'<form\b([^>]*\bid="routageForm"[^>]*)>(.*?)</form>', re.S | re.I)
+_FRAME = re.compile(r'<iframe\b[^>]*?\bsrc="([^"]+)"', re.I)
+_LINK = re.compile(r'<a\b[^>]*\bhref="([^"]+\.ea(?:\?[^"]*)?)"', re.I)
+
+
+def contract_next_hop(source: str) -> tuple[str, dict[str, str] | None] | None:
+    """Where a page of the contract chain hands over: ``(target, form_or_None)``.
+
+    In the browser's order of effect: the routing form submitted on load (its
+    hidden fields, as is), then a script redirect, a frame, and the one link of
+    a transition page. ``None`` when the page hands over nowhere.
+    """
+    routing = _ROUTING_FORM.search(source)
+    if routing:
+        action = re.search(r'\baction="([^"]+)"', routing.group(1), re.I)
+        if not action:
+            return None
+        fields: dict[str, str] = {}
+        for attrs in re.findall(r"<input\b([^>]*)>", routing.group(2), re.I):
+            name = re.search(r'\bname="([^"]*)"', attrs, re.I)
+            value = re.search(r'\bvalue="([^"]*)"', attrs, re.I)
+            if name:
+                fields[html_module.unescape(name.group(1))] = (
+                    html_module.unescape(value.group(1)) if value else ""
+                )
+        return html_module.unescape(action.group(1)), fields
+    redirect = _SCRIPT_REDIRECT.search(source)
+    if redirect:
+        return html_module.unescape(next(g for g in redirect.groups() if g)), None
+    frame = _FRAME.search(source)
+    if frame and not frame.group(1).startswith(("about:", "javascript:")):
+        return html_module.unescape(frame.group(1)), None
+    link = _LINK.search(source)
+    if link and len(source) < 5000:
+        return html_module.unescape(link.group(1)), None
+    return None
+
+
+_EURO_CATEGORY = re.compile(r"\beuros?\b", re.I)
+
+
+def parse_euro_share(document: object) -> tuple[Decimal, Decimal]:
+    """``(euro, total)`` of a contract's breakdown by support.
+
+    ``document`` is the decoded ``…/valorisations/contrats/{id}/details/{code}``
+    answer, numbers as ``Decimal`` (captured live 2026-12): compartments, then
+    each formula (``rubriques``, "Formule Vivaccio Ambre"), then its asset
+    classes (``classesActifs``, "Support(s) en Euros"), then their ``supports``
+    with ``montant`` and ``deviseMontant``. Every support counts toward the
+    total; those of a euro-fund class toward ``euro``. A support without its
+    amount, in another currency, no support at all or a total that is not
+    positive is a format change.
+    """
+
+    def items(container: object, key: str) -> list:
+        value = container.get(key) if isinstance(container, dict) else None
+        if not isinstance(value, list):
+            raise FormatError()
+        return value
+
+    if not isinstance(document, dict):
+        raise FormatError()
+    euro = Decimal("0")
+    total = Decimal("0")
+    seen = 0
+    for compartment in items(document, "detailsSupportContratAssuranceList"):
+        for formula in items(compartment, "rubriques"):
+            for asset_class in items(formula, "classesActifs"):
+                label = asset_class.get("libelleClasseActif") if isinstance(asset_class, dict) else None
+                if not isinstance(label, str):
+                    raise FormatError()
+                for support in items(asset_class, "supports"):
+                    amount = support.get("montant") if isinstance(support, dict) else None
+                    if (
+                        not isinstance(amount, Decimal)
+                        or support.get("deviseMontant") not in ("EUR", "€")
+                        or amount < 0
+                    ):
+                        raise FormatError()
+                    seen += 1
+                    total += amount
+                    if _EURO_CATEGORY.search(label):
+                        euro += amount
+    if not seen or total <= 0:
+        raise FormatError()
+    return euro, total
+
+
+def class_labels(document: object) -> str:
+    """The breakdown's asset-class labels (the bank's own product vocabulary, such
+    as "Support(s) en Euros"), for a log line: never an amount."""
+    names = []
+    try:
+        for compartment in document["detailsSupportContratAssuranceList"]:  # type: ignore[index]
+            for formula in compartment["rubriques"]:
+                for asset_class in formula.get("classesActifs") or []:
+                    names.append(repr(str(asset_class.get("libelleClasseActif"))[:40]))
+    except (KeyError, TypeError, AttributeError):
+        pass
+    return ",".join(names)[:600]
+
+
+def json_shape(source: str, limit: int = 1500) -> str:
+    """A JSON document as its structure, for a log line when it does not parse.
+
+    Keys stay; a string becomes ``str``, a number ``num``; a list shows its
+    length and its first item. Never a value.
+    """
+    import json
+
+    try:
+        document = json.loads(source)
+    except ValueError:
+        return f"not-json bytes={len(source)}"
+
+    def shape(value: object, depth: int) -> str:
+        if depth > 6:
+            return "…"
+        if isinstance(value, dict):
+            return "{" + ",".join(f"{k}:{shape(v, depth + 1)}" for k, v in value.items()) + "}"
+        if isinstance(value, list):
+            return f"[{len(value)}x" + (shape(value[0], depth + 1) if value else "") + "]"
+        if isinstance(value, bool):
+            return "bool"
+        if isinstance(value, (int, float)):
+            return "num"
+        return "null" if value is None else "str"
+
+    return shape(document, 0)[:limit]
+
+
 def parse_account_cards(source: str, unsupported: list[dict] | None = None) -> list[dict]:
     """Accounts shown on a synthesis page, with balance and statement coordinates.
 
@@ -325,6 +478,9 @@ def parse_account_cards(source: str, unsupported: list[dict] | None = None) -> l
                         "balance": balance,
                         "currency": currency,
                         "typeRecherche": None,
+                        # The card's own link into the contract pages, where the
+                        # euro fund is read. Never logged: it names the contract.
+                        "contractEntry": _contract_entry(block),
                     }
                 )
             continue
