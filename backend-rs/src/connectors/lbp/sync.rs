@@ -665,7 +665,16 @@ async fn execute(state: &AppState, job: SyncJob) {
                 .and_then(|c| c.parse().ok())
                 .unwrap_or(SidecarErrorCode::UpstreamUnavailable);
             mark_failed(state, &job, code).await;
-            tracing::warn!("La Banque Postale sync failed (member={member_id}; code={code})");
+            if code == SidecarErrorCode::UpstreamFormatChanged {
+                // Every message under this code is a fixed text naming the rejected part of the
+                // snapshot, never a value from it: it says which check to look at.
+                tracing::warn!(
+                    "La Banque Postale sync failed (member={member_id}; code={code}; reason={})",
+                    sync.message
+                );
+            } else {
+                tracing::warn!("La Banque Postale sync failed (member={member_id}; code={code})");
+            }
         }
         Err(other) => {
             mark_failed(state, &job, SidecarErrorCode::InternalError).await;

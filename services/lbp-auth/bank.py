@@ -220,6 +220,16 @@ def _log_path(url: Any) -> str:
         return "?"
 
 
+def _raised_at(exc: BaseException) -> str:
+    """The parser function and line that refused a page: code location only, never page content."""
+    tb = exc.__traceback__
+    if tb is None:
+        return "?"
+    while tb.tb_next is not None:
+        tb = tb.tb_next
+    return f"{tb.tb_frame.f_code.co_name}:{tb.tb_lineno}"
+
+
 def _auto_admit_cdn_host(
     admitted: set[str], url: str, resource_type: str, top_level: bool
 ) -> bool:
@@ -721,6 +731,7 @@ class HttpxBankClient:
                 await asyncio.sleep(1)
                 return await self._read_accounts(client)
         except parsers.FormatError as exc:
+            log.warning("La Banque Postale accounts page did not parse at=%s", _raised_at(exc))
             raise HTTPException(status_code=502, detail=exc.code) from None
         except HTTPException:
             raise
@@ -747,6 +758,7 @@ class HttpxBankClient:
             accounts.extend(parsers.parse_account_cards(response.text))
 
         if not accounts:
+            log.warning("La Banque Postale synthesis pages listed no account card")
             raise HTTPException(status_code=502, detail="UPSTREAM_FORMAT_CHANGED")
 
         for account in accounts:

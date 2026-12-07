@@ -183,6 +183,18 @@ class BankTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(raised.exception.status_code, 502)
         self.assertEqual(raised.exception.detail, "UPSTREAM_FORMAT_CHANGED")
 
+    async def test_a_page_that_does_not_parse_logs_where_without_its_content(self):
+        self.fake.synthese_ep_html = (
+            "<html><body><p>Service momentanement indisponible</p></body></html>"
+        )
+        state = await self.login()
+
+        with self.assertLogs("lbp-auth", "WARNING") as logs, self.assertRaises(HTTPException):
+            await self.client.accounts(state)
+        line = next(l for l in logs.output if "did not parse" in l)
+        self.assertIn("at=parse_account_cards:", line)
+        self.assertNotIn("indisponible", line)
+
     async def test_a_cardless_ccp_page_never_reads_as_a_partial_snapshot(self):
         self.fake.synthese_ccp_html = (
             "<html><body><p>Service momentanement indisponible</p></body></html>"
