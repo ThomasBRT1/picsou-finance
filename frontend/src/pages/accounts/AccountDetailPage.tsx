@@ -9,7 +9,7 @@ import {
   useUpdateTransaction, useUpdateHolding, useDeleteHolding, useImportTRTransactions,
   useUpdateAccount, useDeleteAccount, useUpdateDebtMetadata, holdingToPortfolioLine,
 } from '@/features/accounts/hooks'
-import { euroFundLabelKey, hasSyncedEuroFund } from '@/features/accounts/euro-fund'
+import { euroFundLabelKey, hasBalanceOnlyEuroFund, hasSyncedEuroFund } from '@/features/accounts/euro-fund'
 import { useCategories, useCategorize, useMerchantLogoUrl } from '@/features/budget/hooks'
 import { useHistory } from '@/features/history/hooks'
 import { BalanceHistoryChart } from '@/components/shared/BalanceHistoryChart'
@@ -540,7 +540,7 @@ export function AccountDetailPage() {
             <CurrencyDisplay value={displayBalance} className={cn('text-3xl font-bold', isLoan ? NEGATIVE_AMOUNT_CLASS : 'text-foreground')} />
             {showHoldings && account.cashBalance != null && (
               <p className="mt-1 text-xs text-muted-foreground">
-                {t('common.labelColon', { label: t(hasSyncedEuroFund(account) || account.type === 'ASSURANCE_VIE' ? euroFundLabelKey(account) : 'accounts.cashBalance') })} <CurrencyDisplay value={account.cashBalance} className="text-foreground" />
+                {t('common.labelColon', { label: t(hasSyncedEuroFund(account) || hasBalanceOnlyEuroFund(account, holdings?.length ?? -1) ? euroFundLabelKey(account) : 'accounts.cashBalance') })} <CurrencyDisplay value={account.cashBalance} className="text-foreground" />
               </p>
             )}
             {account.currency !== referenceCurrency && (

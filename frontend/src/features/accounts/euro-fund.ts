@@ -15,6 +15,17 @@ export function hasSyncedEuroFund(
     && account.isInsurerContract === true
 }
 
+/**
+ * A synced assurance vie known by its value alone (no line): the connector stores the contract's
+ * euro-fund part in `cashBalance`. A hand-made account keeps `cashBalance` as plain cash.
+ */
+export function hasBalanceOnlyEuroFund(
+  account: Pick<Account, 'type' | 'isManual'>,
+  holdingCount: number,
+): boolean {
+  return account.type === 'ASSURANCE_VIE' && account.isManual === false && holdingCount === 0
+}
+
 export function euroFundLabelKey(account: Pick<Account, 'type'>): string {
   return account.type === 'PER' ? 'accounts.perEuroFundBalance' : 'accounts.lifeEuroFundBalance'
 }

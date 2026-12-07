@@ -5,7 +5,7 @@ import type { QueryKey } from '@tanstack/react-query'
 import { useInvalidatingMutation } from '@/hooks/use-invalidating-mutation'
 import { accountsApi, realEstateApi } from './api'
 import type { AccountRequest, Account, DebtRequest, HoldingResponse, OwnershipRequest, RealEstateMetadataRequest, ScpiPositionRequest, ScpiProvider, TransactionImportRequest, TransactionRequest } from '@/types/api'
-import { euroFundLabelKey, hasSyncedEuroFund } from './euro-fund'
+import { euroFundLabelKey, hasBalanceOnlyEuroFund, hasSyncedEuroFund } from './euro-fund'
 import { HOLDINGS_CASH_ACCOUNT_TYPES, HOLDING_ACCOUNT_TYPES, QUERY_STALE_TIMES } from '@/lib/constants'
 
 export interface HoldingWithAccount extends HoldingResponse {
@@ -232,7 +232,7 @@ export function usePortfolio() {
             // An account whose euro fund gets the row below is left to it. When the sync read the
             // contract's euro-fund part (`cashBalance`, never above the balance), that part gets
             // the euro-fund row and the rest keeps the contract's name.
-            const euroFund = account.type === 'ASSURANCE_VIE' && account.cashBalance != null
+            const euroFund = hasBalanceOnlyEuroFund(account, holdings.length) && account.cashBalance != null
               ? Math.min(Math.max(account.cashBalance, 0), account.currentBalanceEur)
               : 0
             const rest = Math.round((account.currentBalanceEur - euroFund) * 100) / 100

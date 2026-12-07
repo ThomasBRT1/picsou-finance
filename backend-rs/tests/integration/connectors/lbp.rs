@@ -459,8 +459,18 @@ async fn sync_imports_a_life_insurance_contract_as_its_balance() {
     assert_eq!(
         contracts,
         vec![
-            ("lbp_4001".into(), "ASSURANCE_VIE".into(), "Vivaccio".into(), d("12345.67")),
-            ("lbp_4002".into(), "ASSURANCE_VIE".into(), "Assurance vie".into(), d("0.00")),
+            (
+                "lbp_4001".into(),
+                "ASSURANCE_VIE".into(),
+                "Vivaccio".into(),
+                d("12345.67")
+            ),
+            (
+                "lbp_4002".into(),
+                "ASSURANCE_VIE".into(),
+                "Assurance vie".into(),
+                d("0.00")
+            ),
         ]
     );
     // Balance only: no holding, no transaction, no savings-interest setup.

@@ -821,8 +821,10 @@ describe('usePortfolio', () => {
       { id: 42, name: 'Euro only', type: 'ASSURANCE_VIE', isManual: false, color: '#000', currentBalanceEur: 500, cashBalance: 500 },
       // A euro fund above the balance never shows more than the contract is worth.
       { id: 43, name: 'Stale', type: 'ASSURANCE_VIE', isManual: false, color: '#000', currentBalanceEur: 300, cashBalance: 900 },
+      // A hand-made contract's cash balance is plain cash, not a euro fund.
+      { id: 44, name: 'Hand-made', type: 'ASSURANCE_VIE', isManual: true, color: '#000', currentBalanceEur: 400, cashBalance: 100 },
     ])
-    holdingsBatch.mockResolvedValue({ 41: [], 42: [], 43: [] })
+    holdingsBatch.mockResolvedValue({ 41: [], 42: [], 43: [], 44: [] })
     prices.mockResolvedValue({})
 
     const { result } = renderHook(() => usePortfolio(), { wrapper: makeWrapper() })
@@ -840,6 +842,9 @@ describe('usePortfolio', () => {
     ])
     expect(rows.filter(line => line.accountId === 43).map(line => [line.id, line.valueEur])).toEqual([
       ['balance-only-euro-fund-43', 300],
+    ])
+    expect(rows.filter(line => line.accountId === 44).map(line => [line.id, line.valueEur])).toEqual([
+      ['balance-only-44', 400],
     ])
   })
 

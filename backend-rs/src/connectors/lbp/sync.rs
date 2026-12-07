@@ -820,11 +820,16 @@ fn prepare(fetched: AccountsSnapshot) -> Result<Prepared, SyncError> {
                 return Err(invalid("a life-insurance contract with transactions"));
             }
             // The euro fund is a part of the balance, never more and never negative.
-            if account.euro_fund.is_some_and(|fund| fund < Decimal::ZERO || fund > balance) {
+            if account
+                .euro_fund
+                .is_some_and(|fund| fund < Decimal::ZERO || fund > balance)
+            {
                 return Err(invalid("a life-insurance euro fund outside its balance"));
             }
         } else if account.euro_fund.is_some() {
-            return Err(invalid("a euro fund on an account that is not a life-insurance contract"));
+            return Err(invalid(
+                "a euro fund on an account that is not a life-insurance contract",
+            ));
         }
         let card_nature = if account_type == AccountType::CreditCard {
             nature_of(account.card_nature.as_deref())?
