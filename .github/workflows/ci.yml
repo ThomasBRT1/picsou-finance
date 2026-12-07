@@ -411,7 +411,8 @@ jobs:
   # then the installed app must reach the dashboard on loopback and leave no process when killed.
   desktop-windows:
     needs: changes
-    if: github.ref_type != 'tag' && (needs.changes.outputs.all == 'true' || contains(fromJSON(needs.changes.outputs.jobs), 'desktop-windows'))
+    # Upstream only: on a fork, windows-installer.yml builds the Windows app instead.
+    if: github.repository == 'Cloeille/picsou-finance' && github.ref_type != 'tag' && (needs.changes.outputs.all == 'true' || contains(fromJSON(needs.changes.outputs.jobs), 'desktop-windows'))
     runs-on: windows-latest
     timeout-minutes: 40
     env: *desktop-build-env
@@ -540,7 +541,8 @@ jobs:
   # ready, a sidecar on demand, loopback only, nothing left after a hard kill, a backup on update.
   desktop-macos:
     needs: changes
-    if: github.ref_type != 'tag' && (needs.changes.outputs.all == 'true' || contains(fromJSON(needs.changes.outputs.jobs), 'desktop-macos'))
+    # Upstream only: macOS runners are the costliest, and the fork ships Windows only.
+    if: github.repository == 'Cloeille/picsou-finance' && github.ref_type != 'tag' && (needs.changes.outputs.all == 'true' || contains(fromJSON(needs.changes.outputs.jobs), 'desktop-macos'))
     runs-on: macos-latest
     timeout-minutes: 40
     env: *desktop-build-env
@@ -818,6 +820,6 @@ jobs:
   # only on a push to main or a version tag — not on pull requests or release branches.
   docker:
     needs: [ci-ok, release-deployment, docker-compose, backend-rs, frontend, e2e, sidecar-base, sidecar, compose-sidecar-build, workflow-inventory]
-    if: github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/release/')
+    if: github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/release/') && github.repository == 'Cloeille/picsou-finance'
     uses: ./.github/workflows/docker.yml
     permissions: {contents: read, packages: write}

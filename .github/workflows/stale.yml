@@ -18,6 +18,8 @@ concurrency:
 
 jobs:
   stale:
+    # Upstream only: a fork has no issues to triage.
+    if: github.repository == 'Cloeille/picsou-finance'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

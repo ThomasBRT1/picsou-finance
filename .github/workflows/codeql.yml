@@ -20,6 +20,8 @@ jobs:
   # (codeql_languages.py); push and schedule runs analyse all of them.
   select:
     name: Select languages
+    # Upstream only: on a fork this analysis only spends Actions minutes.
+    if: github.repository == 'Cloeille/picsou-finance'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # paths-filter lists a pull request's files through the API.
