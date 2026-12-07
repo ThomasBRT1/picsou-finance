@@ -742,6 +742,7 @@ class HttpxBankClient:
 
     async def _read_accounts(self, client: httpx.AsyncClient) -> dict[str, Any]:
         accounts: list[dict[str, Any]] = []
+        unsupported: list[dict[str, Any]] = []
         for path in (SYNTHESE_CCP, SYNTHESE_EP):
             response = await client.get(path, follow_redirects=False)
             if response.status_code in (301, 302, 303, 307, 308):
@@ -756,7 +757,7 @@ class HttpxBankClient:
             if "formAccesCompte" in response.text:
                 raise HTTPException(status_code=401, detail="SESSION_EXPIRED")
             try:
-                accounts.extend(parsers.parse_account_cards(response.text))
+                accounts.extend(parsers.parse_account_cards(response.text, unsupported))
             except parsers.FormatError:
                 log.warning(
                     "La Banque Postale synthesis page did not parse page=%s %s",
@@ -791,7 +792,7 @@ class HttpxBankClient:
 
         return {
             "accounts": [self._normalized(account) for account in accounts],
-            "unsupported": [],
+            "unsupported": unsupported,
         }
 
     # ─── plumbing ────────────────────────────────────────────────────────────

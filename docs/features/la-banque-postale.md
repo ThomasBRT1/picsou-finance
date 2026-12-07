@@ -1,6 +1,6 @@
 # Feature: La Banque Postale sync (sidecar, replaces Enable Banking)
 
-> Last updated: 2026-11-22 (login through the bank's new `digital-authentification` app)
+> Last updated: 2026-12-07 (savings-only members, unsupported products, parse diagnostics)
 > Status: 🟢 **Live-validated by the author on a test stack; the maintainer's
 > live run is still pending.** In November 2026 the bank moved its login to a
 > new app that shows the strong-authentication screens in place; see
@@ -97,17 +97,26 @@ bank-specific.
 | `transactions` | `{externalId, date, dueDate, amount, currency, label, typeCode}` |
 | `snapshotComplete` | The sidecar read the whole account, not a partial page |
 
-`unsupported` is part of the snapshot contract but La Banque Postale currently
-always emits `[]`: any product the bank shows but the sidecar does not import
-refuses the whole sync as a format change instead of being listed — nothing is
-partially imported. (When provisional kinds are introduced for LBP, they will
-be listed here like the BPCE parser does.)
+`unsupported` lists the synthesis cards of products the sidecar does not import
+(life insurance, observed 2026-12): a card whose product label is not a supported
+kind and that carries no statement link is reported as
+`{externalId: sha1(displayed number), familyCode: <product label>}` instead of
+refusing the sync. A card of a *supported* kind without its statement link still
+fails closed, so a real account is never dropped from a snapshot.
 
-No real empty state has ever been observed: a synthesis page with an account-list
-container but zero cards only parses as `[]` together with an explicit
-"Aucun compte"-style message; without one it fails closed, so a customer holding
-only a current account may see the sync refused until such a marker is captured
-live.
+Empty states. A member without a current account still gets the "Vos comptes
+courants" synthesis page, but its body is an iframe of the bank's
+`…/comptes_contrats/sans_ccp.html` page and it holds no card (captured live
+2026-12): a cardless page framing that page parses as `[]`. Any other cardless
+page fails closed, unless it keeps an account-list container together with an
+explicit "Aucun compte"-style message (a provisional marker, never observed).
+
+Diagnostics. A synthesis page that does not parse logs one `WARN` line naming
+the page (`ccp` or `ep`) and its markup landmarks (`parsers.page_shape`):
+counts of the markers the parser relies on, CSS class names, ids, custom
+elements, the page title and its iframes' paths (no query string). Counts and
+markup names only, never text, amounts or identifiers. The backend logs the
+fixed reason text of an `UPSTREAM_FORMAT_CHANGED` failure.
 
 ### Login (built from two live captures)
 

@@ -120,6 +120,32 @@ SYNTHESE_EP_HTML = """
 </ul>
 """
 
+# A life-insurance card on the savings synthesis page: same card markup, but no
+# statement link (the connector does not import this product).
+LIFE_INSURANCE_CARD = """
+<li>
+<div class="account-resume2020 account-resume--av">
+  <div class="cartridge">
+    <div class="account-data">
+      <h3 class="title">
+          <span class="pseudo-h3" role="presentation">Assurance vie&nbsp;</span>
+          <span role="presentation">N&deg;&nbsp;00000000009</span>
+      </h3>
+    </div>
+    <div class="account-amount">
+      <div class="account-amount-group">
+        <p class="amount-euro"><span class="lib sr-only">Solde </span> + 2 500,00&nbsp;&euro;</p>
+      </div>
+    </div>
+  </div>
+</div>
+</li>
+"""
+
+SYNTHESE_EP_WITH_LIFE_INSURANCE_HTML = SYNTHESE_EP_HTML.replace(
+    "</ul>", LIFE_INSURANCE_CARD + "</ul>"
+)
+
 STATEMENT_HTML = """
 <table class="list operations table-version2020" id="mouvementsTable">
   <tr class="row head">

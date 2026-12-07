@@ -183,6 +183,15 @@ class BankTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(raised.exception.status_code, 502)
         self.assertEqual(raised.exception.detail, "UPSTREAM_FORMAT_CHANGED")
 
+    async def test_a_life_insurance_card_is_listed_as_unsupported(self):
+        self.fake.synthese_ep_html = fixtures.SYNTHESE_EP_WITH_LIFE_INSURANCE_HTML
+        state = await self.login()
+
+        snapshot = await self.client.accounts(state)
+
+        self.assertEqual(len(snapshot["accounts"]), 3)
+        self.assertEqual([u["familyCode"] for u in snapshot["unsupported"]], ["Assurance vie"])
+
     async def test_a_page_that_does_not_parse_logs_where_without_its_content(self):
         self.fake.synthese_ep_html = (
             "<html><body><p>Service momentanement indisponible</p></body></html>"

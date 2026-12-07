@@ -179,6 +179,14 @@ _EMPTY_SYNTHESIS = re.compile(
 )
 
 
+# A member without a current account (CCP) still gets the "Vos comptes courants"
+# synthesis page, but its body is an iframe of the bank's "sans_ccp" page instead
+# of account cards. Observed 2026-12: the explicit "no current account" state.
+_NO_CCP = re.compile(
+    r'<iframe\b[^>]*?\bsrc="[^"]*/comptes_contrats/sans_ccp\.html(?:[?#][^"]*)?"', re.I
+)
+
+
 def page_shape(source: str) -> str:
     """Markup landmarks of a synthesis page, for a log line when it does not parse.
 
@@ -202,10 +210,52 @@ def page_shape(source: str) -> str:
         "angular": bool(re.search(r"<app-root|ng-version=", source, re.I)),
     }
     shape = " ".join(f"{k}={v}" for k, v in flags.items())
-    return f"{shape} classes=" + ",".join(f"{k}:{n}" for k, n in top)
+
+    def tally(items: list[str], limit: int) -> str:
+        counts: dict[str, int] = {}
+        for item in items:
+            counts[item] = counts.get(item, 0) + 1
+        ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]
+        return ",".join(f"{k}:{n}" for k, n in ranked)
+
+    # Markup names only: custom elements, ids and class tokens are the page's own
+    # vocabulary, not the member's data. Tokens with digits are dropped (they can
+    # be per-account ids).
+    def markup(names: list[str]) -> list[str]:
+        return [n.lower() for n in names if not re.search(r"\d{3,}", n)]
+
+    tags = markup(re.findall(r"<([a-z][a-z0-9]*-[a-z0-9-]+)\b", source, re.I))
+    ids = markup(re.findall(r'\bid="([A-Za-z][\w-]{0,40})"', source))
+    all_classes = markup(
+        [t for a in re.findall(r'\bclass="([^"]*)"', source, re.I) for t in a.split()]
+    )
+    title = re.search(r"<title[^>]*>(.*?)</title>", source, re.S | re.I)
+    title_text = re.sub(r"[^\w' -]", "", text(title.group(1)))[:60] if title else ""
+    return (
+        f"{shape} classes=" + ",".join(f"{k}:{n}" for k, n in top)
+        + f" title={title_text!r} iframes={len(re.findall(r'<iframe', source, re.I))}"
+        # Path only: a query string can carry a session token.
+        + " iframeSrc="
+        + ",".join(
+            re.sub(r"\d{6,}", "#", html_module.unescape(src).split("?", 1)[0].split("#", 1)[0])[:160]
+            for src in re.findall(r'<iframe\b[^>]*?\bsrc="([^"]*)"', source, re.I)
+        )
+        + " iframeParams="
+        + ",".join(
+            "&".join(sorted({p.split("=", 1)[0] for p in html_module.unescape(src).split("?", 1)[1].split("&")}))
+            for src in re.findall(r'<iframe\b[^>]*?\bsrc="([^"?]*\?[^"]*)"', source, re.I)
+        )
+        + f" scripts={len(re.findall(r'<script', source, re.I))}"
+        + f" tags={tally(tags, 20)} ids={tally(ids, 25)} topClasses={tally(all_classes, 30)}"
+    )
 
 
-def parse_account_cards(source: str) -> list[dict]:
+def _card_label(block: str) -> str:
+    product = re.search(r'class="pseudo-h3"[^>]*>(.*?)</span>', block, re.S | re.I)
+    return text(product.group(1)) if product else ""
+
+
+def parse_account_cards(source: str, unsupported: list[dict] | None = None) -> list[dict]:
     """Accounts shown on a synthesis page, with balance and statement coordinates.
 
     Fails closed on a cardless page -- a 200 maintenance/error/partial page must
@@ -225,11 +275,28 @@ def parse_account_cards(source: str) -> list[dict]:
     accounts: list[dict] = []
     seen: set[str] = set()
     saw_linkless_card = False
+    found_unsupported = False
     for index, start in enumerate(starts):
         end = starts[index + 1] if index + 1 < len(starts) else source.find("</li>", start)
         block = source[start:end if end >= 0 else len(source)]
 
         link = re.search(r'href="([^"]*compte\.numero=[^"]*)"', block, re.I)
+        label = _card_label(block)
+        if not link and unsupported is not None and label and not _PRODUCTS.get(
+            label.casefold().rstrip(" .")
+        ):
+            # A product this connector does not import (life insurance, for one)
+            # has no statement link on the synthesis page. It is reported as
+            # unsupported rather than failing the snapshot; a supported product
+            # without its link still fails closed below.
+            number = re.search(r"N°\s*([0-9A-Za-z]+)", text(block))
+            key = number.group(1) if number else label
+            stable_id = hashlib.sha1(key.encode("utf-8")).hexdigest()
+            if stable_id not in seen:
+                seen.add(stable_id)
+                unsupported.append({"externalId": stable_id, "familyCode": label[:60]})
+                found_unsupported = True
+            continue
         if not link:
             # A recognised card block without its statement link must fail
             # closed: skipping it would read as a successful snapshot missing
@@ -249,8 +316,6 @@ def parse_account_cards(source: str) -> list[dict]:
         if external_id in seen:
             continue
 
-        product = re.search(r'class="pseudo-h3"[^>]*>(.*?)</span>', block, re.S | re.I)
-        label = text(product.group(1)) if product else ""
         kind = _PRODUCTS.get(label.casefold().rstrip(" ."))
         if not kind:
             # Never skip a recognized account card: a supported account with an
@@ -294,7 +359,7 @@ def parse_account_cards(source: str) -> list[dict]:
                 "typeRecherche": type_recherche.group(1),
             }
         )
-    if accounts:
+    if accounts or found_unsupported:
         if saw_linkless_card:
             raise FormatError()
         return accounts
@@ -304,6 +369,10 @@ def parse_account_cards(source: str) -> list[dict]:
     # card whose statement link is missing) fails closed so the backend never
     # closes real accounts at zero.
     if _SYNTHESIS_CONTAINER.search(source) and _EMPTY_SYNTHESIS.search(text(source)):
+        return []
+    # The bank's own "no current account" page, framed in a cardless synthesis
+    # page: an explicit empty state, not a markup change.
+    if not starts and _NO_CCP.search(source):
         return []
     raise FormatError()
 

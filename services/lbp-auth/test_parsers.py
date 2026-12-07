@@ -141,6 +141,63 @@ class AccountCardsTest(unittest.TestCase):
         )
         self.assertEqual(parsers.parse_account_cards(page), [])
 
+    def test_a_linkless_unsupported_product_is_reported_not_fatal(self):
+        unsupported: list[dict] = []
+        accounts = parsers.parse_account_cards(
+            fixtures.SYNTHESE_EP_WITH_LIFE_INSURANCE_HTML, unsupported
+        )
+
+        self.assertEqual([a["kind"] for a in accounts], ["LIVRET_A", "LEP"])
+        self.assertEqual(len(unsupported), 1)
+        self.assertEqual(unsupported[0]["familyCode"], "Assurance vie")
+        self.assertEqual(
+            unsupported[0]["externalId"], hashlib.sha1(b"00000000009").hexdigest()
+        )
+
+    def test_a_page_with_only_an_unsupported_product_is_not_a_format_error(self):
+        unsupported: list[dict] = []
+        page = "<ul>" + fixtures.LIFE_INSURANCE_CARD + "</ul>"
+
+        self.assertEqual(parsers.parse_account_cards(page, unsupported), [])
+        self.assertEqual(len(unsupported), 1)
+
+    def test_a_supported_product_without_its_link_still_fails_when_collecting(self):
+        page = fixtures.LIFE_INSURANCE_CARD.replace("Assurance vie", "Livret A")
+        with self.assertRaises(parsers.FormatError):
+            parsers.parse_account_cards("<ul>" + page + "</ul>", [])
+
+    def test_without_a_collector_a_linkless_card_still_fails(self):
+        with self.assertRaises(parsers.FormatError):
+            parsers.parse_account_cards(fixtures.SYNTHESE_EP_WITH_LIFE_INSURANCE_HTML)
+
+    def test_the_bank_no_current_account_page_parses_as_empty(self):
+        # A member with savings only: the current-account synthesis page frames
+        # the bank's "sans_ccp" page and holds no card.
+        page = (
+            "<html><head><title>Vos comptes courants - La Banque Postale</title></head>"
+            '<body><nav class="nav-panel"></nav><main id="main"><iframe id="ifrm1" '
+            'src="https://www.services.labanquepostale.fr/pph/bel/q4x/pages/'
+            'comptes_contrats/sans_ccp.html"></iframe></main></body></html>'
+        )
+        self.assertEqual(parsers.parse_account_cards(page), [])
+
+    def test_another_framed_page_without_cards_is_still_a_format_error(self):
+        page = (
+            '<html><body><iframe id="ifrm1" src="https://www.services.labanquepostale.fr/'
+            'pph/bel/q4x/pages/comptes_contrats/synthese.html"></iframe></body></html>'
+        )
+        with self.assertRaises(parsers.FormatError):
+            parsers.parse_account_cards(page)
+
+    def test_a_no_current_account_frame_never_hides_a_broken_card(self):
+        page = (
+            '<div class="account-resume2020 account-resume--ccp"><p>no link</p></div>'
+            '<iframe src="https://www.services.labanquepostale.fr/pph/bel/q4x/pages/'
+            'comptes_contrats/sans_ccp.html"></iframe>'
+        )
+        with self.assertRaises(parsers.FormatError):
+            parsers.parse_account_cards(page)
+
     def test_a_recognised_card_without_its_statement_link_is_a_format_error(self):
         # N1-family: silently skipping the card would read as a successful
         # snapshot missing that account and let the backend close it at zero.
