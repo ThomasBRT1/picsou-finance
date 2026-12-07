@@ -689,6 +689,10 @@ GATE = "ci-ok"
 PUBLISH = "docker"
 NON_BLOCKING = {"helm-chart", "desktop", "desktop-windows", "desktop-macos"}
 DESKTOP_JOBS = {"desktop", "desktop-windows", "desktop-macos"}
+# Fork-only: these desktop builds run on the upstream repository alone, the fork
+# builds its Windows app with windows-installer.yml (see ci.yml).
+UPSTREAM_ONLY_JOBS = {"desktop-windows", "desktop-macos"}
+UPSTREAM_ONLY = "github.repository == 'Cloeille/picsou-finance' && "
 # Path filters that select no job of their own.
 HELPER_FILTERS = {"workflows", "release-deps"}
 
@@ -845,6 +849,8 @@ class CiJobSelectionTest(unittest.TestCase):
                     f"contains(fromJSON(needs.changes.outputs.jobs), '{name}')"
                 )
                 expected_if = f"github.ref_type != 'tag' && ({selected})" if name in DESKTOP_JOBS else selected
+                if name in UPSTREAM_ONLY_JOBS:
+                    expected_if = UPSTREAM_ONLY + expected_if
                 self.assertEqual(jobs[name]["if"], expected_if)
 
     def test_runs_without_a_file_list_select_every_sidecar(self):
