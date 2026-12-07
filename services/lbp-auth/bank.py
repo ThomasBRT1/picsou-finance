@@ -755,7 +755,15 @@ class HttpxBankClient:
                 raise HTTPException(status_code=502, detail="UPSTREAM_UNAVAILABLE")
             if "formAccesCompte" in response.text:
                 raise HTTPException(status_code=401, detail="SESSION_EXPIRED")
-            accounts.extend(parsers.parse_account_cards(response.text))
+            try:
+                accounts.extend(parsers.parse_account_cards(response.text))
+            except parsers.FormatError:
+                log.warning(
+                    "La Banque Postale synthesis page did not parse page=%s %s",
+                    "ccp" if path == SYNTHESE_CCP else "ep",
+                    parsers.page_shape(response.text),
+                )
+                raise
 
         if not accounts:
             log.warning("La Banque Postale synthesis pages listed no account card")

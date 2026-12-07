@@ -191,9 +191,13 @@ class BankTest(unittest.IsolatedAsyncioTestCase):
 
         with self.assertLogs("lbp-auth", "WARNING") as logs, self.assertRaises(HTTPException):
             await self.client.accounts(state)
-        line = next(l for l in logs.output if "did not parse" in l)
+        line = next(l for l in logs.output if "accounts page did not parse" in l)
         self.assertIn("at=parse_account_cards:", line)
         self.assertNotIn("indisponible", line)
+        shape = next(l for l in logs.output if "synthesis page did not parse" in l)
+        self.assertIn("page=ep", shape)
+        self.assertIn("resume2020=0", shape)
+        self.assertNotIn("indisponible", shape)
 
     async def test_a_cardless_ccp_page_never_reads_as_a_partial_snapshot(self):
         self.fake.synthese_ccp_html = (

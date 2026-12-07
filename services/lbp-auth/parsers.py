@@ -179,6 +179,32 @@ _EMPTY_SYNTHESIS = re.compile(
 )
 
 
+def page_shape(source: str) -> str:
+    """Markup landmarks of a synthesis page, for a log line when it does not parse.
+
+    Counts and CSS class names only: never text, amounts, links or identifiers.
+    """
+    classes: dict[str, int] = {}
+    for attr in re.findall(r'\bclass="([^"]*)"', source, re.I):
+        for token in attr.split():
+            if re.search(r"account|compte|resume|card|produit|livret|epargne|synthese", token, re.I):
+                classes[token] = classes.get(token, 0) + 1
+    top = sorted(classes.items(), key=lambda kv: (-kv[1], kv[0]))[:15]
+    flags = {
+        "bytes": len(source),
+        "resume2020": len(re.findall(r"account-resume2020", source, re.I)),
+        "statementLinks": len(re.findall(r"compte\.numero=", source, re.I)),
+        "typeRecherche": len(re.findall(r"typeRecherche=", source, re.I)),
+        "pseudoH3": len(re.findall(r'class="pseudo-h3"', source, re.I)),
+        "amountEuro": len(re.findall(r'class="amount-euro"', source, re.I)),
+        "emptyState": bool(_EMPTY_SYNTHESIS.search(text(source))),
+        "loginForm": "formAccesCompte" in source,
+        "angular": bool(re.search(r"<app-root|ng-version=", source, re.I)),
+    }
+    shape = " ".join(f"{k}={v}" for k, v in flags.items())
+    return f"{shape} classes=" + ",".join(f"{k}:{n}" for k, n in top)
+
+
 def parse_account_cards(source: str) -> list[dict]:
     """Accounts shown on a synthesis page, with balance and statement coordinates.
 

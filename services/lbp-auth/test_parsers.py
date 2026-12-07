@@ -175,6 +175,17 @@ class AccountCardsTest(unittest.TestCase):
             parsers.parse_account_cards(page)
 
 
+class PageShapeTest(unittest.TestCase):
+    def test_describes_the_markup_without_any_account_content(self):
+        shape = parsers.page_shape(fixtures.SYNTHESE_EP_HTML)
+
+        self.assertIn("resume2020=", shape)
+        self.assertNotIn("resume2020=0", shape)
+        self.assertIn("account-resume2020:", shape)
+        for leak in ("10 000,00", "5 000,00", "N°", "compte.numero=", "Livret"):
+            self.assertNotIn(leak, shape)
+
+
 class TransactionsTest(unittest.TestCase):
     def test_reads_dates_labels_and_the_raw_signed_amount(self):
         transactions = parsers.parse_transactions(fixtures.STATEMENT_HTML)
