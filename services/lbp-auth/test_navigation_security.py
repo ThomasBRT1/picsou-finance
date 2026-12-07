@@ -855,6 +855,30 @@ class AutoAdmitGuardTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(methods, ["Fetch.continueRequest"])
         self.assertEqual(admitted, {"d21j9nkdg2p3wo.cloudfront.net"})
 
+    async def test_a_request_paused_after_the_page_closed_is_ignored(self):
+        context = ClosingGuardedContext(closed=True)
+        await bank._new_guarded_page(context, set())
+        event = {
+            "requestId": "1",
+            "frameId": "MAIN",
+            "request": {"url": "https://transverse.labanquepostale.fr/x.js"},
+            "resourceType": "Script",
+        }
+        with self.assertNoLogs("lbp-auth", "WARNING"):
+            await context.session.handlers["Fetch.requestPaused"](event)
+
+    async def test_a_guard_failure_on_a_live_page_is_logged(self):
+        context = ClosingGuardedContext(closed=False)
+        await bank._new_guarded_page(context, set())
+        event = {
+            "requestId": "1",
+            "frameId": "MAIN",
+            "request": {"url": "https://transverse.labanquepostale.fr/x.js"},
+            "resourceType": "Script",
+        }
+        with self.assertLogs("lbp-auth", "WARNING"):
+            await context.session.handlers["Fetch.requestPaused"](event)
+
     async def test_cdp_document_hop_to_a_new_distribution_fails(self):
         admitted: set[str] = set()
         context = FakeGuardedContext()
@@ -956,6 +980,32 @@ class FakeGuardedContext:
 
     async def new_cdp_session(self, page):
         return self.session
+
+
+class ClosingCDPSession(FakeCDPSession):
+    """A session whose page went away: every Fetch command fails like Playwright's."""
+
+    async def send(self, method, params):
+        if method.startswith("Fetch.") and method != "Fetch.enable":
+            raise PlaywrightError("CDPSession.send: Target page, context or browser has been closed")
+        return await super().send(method, params)
+
+
+class ClosablePage:
+    def __init__(self, closed: bool):
+        self.closed = closed
+
+    def is_closed(self) -> bool:
+        return self.closed
+
+
+class ClosingGuardedContext(FakeGuardedContext):
+    def __init__(self, closed: bool):
+        self.session = ClosingCDPSession()
+        self.closed = closed
+
+    async def new_page(self):
+        return ClosablePage(self.closed)
 
 
 if __name__ == "__main__":

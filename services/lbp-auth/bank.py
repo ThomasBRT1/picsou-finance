@@ -23,6 +23,7 @@ from urllib.parse import parse_qs, urljoin, urlparse, urlsplit
 import httpx
 from fastapi import HTTPException
 from picsou_sidecar import PendingStore
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 
 import parsers
@@ -453,7 +454,16 @@ async def _new_guarded_page(context: Any, extra: set[str] | None = None) -> Any:
         else:
             await session.send("Fetch.continueRequest", {"requestId": request_id})
 
-    session.on("Fetch.requestPaused", guard)
+    async def guarded(event: dict[str, Any]) -> None:
+        try:
+            await guard(event)
+        except PlaywrightError:
+            # A request paused just before the login closed the browser: there is
+            # nothing left to continue or fail. Only a live page is worth a warning.
+            if not page.is_closed():
+                log.warning("La Banque Postale browser request guard failed on a live page")
+
+    session.on("Fetch.requestPaused", guarded)
     await session.send("Fetch.enable", {"patterns": [{"urlPattern": "*", "requestStage": "Request"}]})
     return page
 
