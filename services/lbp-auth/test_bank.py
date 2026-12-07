@@ -183,14 +183,29 @@ class BankTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(raised.exception.status_code, 502)
         self.assertEqual(raised.exception.detail, "UPSTREAM_FORMAT_CHANGED")
 
-    async def test_a_life_insurance_card_is_listed_as_unsupported(self):
+    async def test_a_life_insurance_contract_is_imported_as_its_value(self):
         self.fake.synthese_ep_html = fixtures.SYNTHESE_EP_WITH_LIFE_INSURANCE_HTML
         state = await self.login()
 
         snapshot = await self.client.accounts(state)
 
+        contract = next(a for a in snapshot["accounts"] if a["kind"] == "LIFE_INSURANCE")
+        self.assertEqual(contract["name"], "Vivaccio")
+        self.assertEqual(contract["balance"], "2500.00")
+        self.assertEqual(contract["transactions"], [])
+        self.assertTrue(contract["snapshotComplete"])
+        self.assertEqual(snapshot["unsupported"], [])
+
+    async def test_another_linkless_product_is_listed_as_unsupported(self):
+        self.fake.synthese_ep_html = fixtures.SYNTHESE_EP_WITH_OTHER_PRODUCT_HTML
+        state = await self.login()
+
+        snapshot = await self.client.accounts(state)
+
         self.assertEqual(len(snapshot["accounts"]), 3)
-        self.assertEqual([u["familyCode"] for u in snapshot["unsupported"]], ["Assurance vie"])
+        self.assertEqual(
+            [u["familyCode"] for u in snapshot["unsupported"]], ["Prévoyance Obsèques"]
+        )
 
     async def test_a_page_that_does_not_parse_logs_where_without_its_content(self):
         self.fake.synthese_ep_html = (

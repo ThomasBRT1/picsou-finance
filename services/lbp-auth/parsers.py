@@ -255,6 +255,30 @@ def _card_label(block: str) -> str:
     return text(product.group(1)) if product else ""
 
 
+def _card_balance(block: str) -> tuple[Decimal, str]:
+    balance = re.search(r'class="amount-euro"[^>]*>(.*?)</p>', block, re.S | re.I)
+    if not balance:
+        raise FormatError()
+    # The cell prefixes the amount with a screen-reader label
+    # (`<span class="lib sr-only">Solde </span>`); `_money` refuses any
+    # leftover letters, so it only ever sees the amount itself.
+    amount_html = re.sub(
+        r'<span[^>]*\bsr-only\b[^>]*>.*?</span>',
+        " ",
+        balance.group(1),
+        flags=re.S | re.I,
+    )
+    return _money(amount_html)
+
+
+# The bank's life-insurance products, by their commercial name as the synthesis
+# card shows it ("Vivaccio", observed 2026-12). They carry no statement link: the
+# connector imports their value alone. Any other linkless product stays unsupported.
+_LIFE_INSURANCE = re.compile(
+    r"^(?:vivaccio|cachemire|excelium|easiovie|assurance[ -]vie)\b", re.I
+)
+
+
 def parse_account_cards(source: str, unsupported: list[dict] | None = None) -> list[dict]:
     """Accounts shown on a synthesis page, with balance and statement coordinates.
 
@@ -282,6 +306,28 @@ def parse_account_cards(source: str, unsupported: list[dict] | None = None) -> l
 
         link = re.search(r'href="([^"]*compte\.numero=[^"]*)"', block, re.I)
         label = _card_label(block)
+        if not link and _LIFE_INSURANCE.match(label):
+            # Value only: a contract without its displayed number or balance is a
+            # markup change, never an account to guess.
+            number = re.search(r"N°\s*([0-9A-Za-z]+)", text(block))
+            if not number:
+                raise FormatError()
+            stable_id = hashlib.sha1(number.group(1).encode("utf-8")).hexdigest()
+            balance, currency = _card_balance(block)
+            if stable_id not in seen:
+                seen.add(stable_id)
+                accounts.append(
+                    {
+                        "externalId": stable_id,
+                        "statementId": None,
+                        "kind": "LIFE_INSURANCE",
+                        "name": label,
+                        "balance": balance,
+                        "currency": currency,
+                        "typeRecherche": None,
+                    }
+                )
+            continue
         if not link and unsupported is not None and label and not _PRODUCTS.get(
             label.casefold().rstrip(" .")
         ):
@@ -332,22 +378,10 @@ def parse_account_cards(source: str, unsupported: list[dict] | None = None) -> l
             raise FormatError()
         stable_id = hashlib.sha1(number.group(1).encode("utf-8")).hexdigest()
 
-        balance = re.search(r'class="amount-euro"[^>]*>(.*?)</p>', block, re.S | re.I)
-        if not balance:
-            raise FormatError()
+        balance, currency = _card_balance(block)
         if stable_id in seen:
             continue
         seen.add(stable_id)
-        # The cell prefixes the amount with a screen-reader label
-        # (`<span class="lib sr-only">Solde </span>`); `_money` refuses any
-        # leftover letters, so it only ever sees the amount itself.
-        amount_html = re.sub(
-            r'<span[^>]*\bsr-only\b[^>]*>.*?</span>',
-            " ",
-            balance.group(1),
-            flags=re.S | re.I,
-        )
-        balance, currency = _money(amount_html)
         accounts.append(
             {
                 "externalId": stable_id,

@@ -87,7 +87,7 @@ bank-specific.
 | Field | Meaning |
 |---|---|
 | `externalId` | SHA-1 of the bank's displayed account number, prefixed `lbp_` by the backend. The per-session `compte.numero` UUID is **not** stable and is used only for the statement URL. |
-| `kind` | `CURRENT_ACCOUNT`, `LIVRET_A`, `LDDS`, `LEP`, `CSL`, `LIVRET_JEUNE`, `PEL`, `CEL`, `CARD`, `LOAN` |
+| `kind` | `CURRENT_ACCOUNT`, `LIVRET_A`, `LDDS`, `LEP`, `CSL`, `LIVRET_JEUNE`, `PEL`, `CEL`, `CARD`, `LOAN`, `LIFE_INSURANCE` (value only, see below) |
 | `name` | As the bank shows it |
 | `balance` | Signed; a card's is its outstanding (≤ 0), a loan's is the bank's signed capital |
 | `currency` | `EUR` only |
@@ -97,9 +97,19 @@ bank-specific.
 | `transactions` | `{externalId, date, dueDate, amount, currency, label, typeCode}` |
 | `snapshotComplete` | The sidecar read the whole account, not a partial page |
 
-`unsupported` lists the synthesis cards of products the sidecar does not import
-(life insurance, observed 2026-12): a card whose product label is not a supported
-kind and that carries no statement link is reported as
+Life insurance. The savings synthesis page shows a life-insurance contract as a
+card without a statement link (observed 2026-12, product "Vivaccio"). A linkless
+card whose label is one of the bank's life-insurance products (`Vivaccio`,
+`Cachemire…`, `Excelium`, `Easiovie`, `Assurance vie`) is sent as `LIFE_INSURANCE`
+with its displayed value and no transaction; a contract without its displayed
+number or balance fails closed. The backend imports it as an `ASSURANCE_VIE`
+account with no holding, whose valuation is the balance itself
+(`valuation_with_holdings`); a negative balance or any transaction on it refuses
+the snapshot.
+
+`unsupported` lists the synthesis cards of the other products the sidecar does
+not import: a card whose product label is not a supported kind and that carries
+no statement link is reported as
 `{externalId: sha1(displayed number), familyCode: <product label>}` instead of
 refusing the sync. A card of a *supported* kind without its statement link still
 fails closed, so a real account is never dropped from a snapshot.
@@ -436,7 +446,8 @@ The 108 sidecar tests pass in the published image.
 - A long-lived session: the bank logs the web session out after a few minutes of
   inactivity, so a sync after that window requires a new login + A2F. Keeping
   the session warm would need a scheduled request and is deliberately not done.
-- Card, loan, life-insurance and PER parsing.
+- Card, loan and PER parsing, and the funds (units, euro fund) and history of a
+  life-insurance contract: only its value is imported.
 - History beyond roughly 90 days: the export and the monthly PDFs are not
   parsed.
 - Scheduled automatic re-authentication: no credentials are stored, so an expired

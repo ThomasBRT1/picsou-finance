@@ -121,14 +121,14 @@ SYNTHESE_EP_HTML = """
 """
 
 # A life-insurance card on the savings synthesis page: same card markup, but no
-# statement link (the connector does not import this product).
+# statement link (the connector imports its value alone).
 LIFE_INSURANCE_CARD = """
 <li>
 <div class="account-resume2020 account-resume--av">
   <div class="cartridge">
     <div class="account-data">
       <h3 class="title">
-          <span class="pseudo-h3" role="presentation">Assurance vie&nbsp;</span>
+          <span class="pseudo-h3" role="presentation">Vivaccio&nbsp;</span>
           <span role="presentation">N&deg;&nbsp;00000000009</span>
       </h3>
     </div>
@@ -144,6 +144,15 @@ LIFE_INSURANCE_CARD = """
 
 SYNTHESE_EP_WITH_LIFE_INSURANCE_HTML = SYNTHESE_EP_HTML.replace(
     "</ul>", LIFE_INSURANCE_CARD + "</ul>"
+)
+
+# A product the connector does not import at all: same linkless card markup.
+OTHER_PRODUCT_CARD = LIFE_INSURANCE_CARD.replace("Vivaccio", "Prévoyance Obsèques").replace(
+    "00000000009", "00000000008"
+)
+
+SYNTHESE_EP_WITH_OTHER_PRODUCT_HTML = SYNTHESE_EP_HTML.replace(
+    "</ul>", OTHER_PRODUCT_CARD + "</ul>"
 )
 
 STATEMENT_HTML = """

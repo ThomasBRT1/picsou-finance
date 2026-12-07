@@ -424,6 +424,55 @@ async fn sync_maps_all_kinds_configures_livrets_updates_txns_and_closes_removed_
 }
 
 #[tokio::test]
+async fn sync_imports_a_life_insurance_contract_as_its_balance() {
+    let sidecar = MockServer::start().await;
+    answer(
+        &sidecar,
+        "/accounts",
+        json!({
+            "accounts": [
+                acct("1002", "LIVRET_A", Some("Livret A"), "5000.00"),
+                acct("4001", "LIFE_INSURANCE", Some("Vivaccio"), "12345.67"),
+                acct("4002", "LIFE_INSURANCE", None, "0.00"),
+            ],
+            "unsupported": []
+        }),
+    )
+    .await;
+    let app = app_with_sidecar(URL, &sidecar).await;
+    let (client, member_id) = admin(&app).await;
+    store_lbp_session(&app, member_id, "plain-state").await;
+
+    let st = sync(&app, &client).await;
+    assert_eq!(st["syncStatus"], "SUCCESS");
+
+    type Row = (String, String, String, Decimal);
+    let contracts: Vec<Row> = picsou::db::query_as(
+        "SELECT external_account_id, type::text, name, current_balance \
+         FROM account WHERE member_id = $1 AND type::text = 'ASSURANCE_VIE' \
+         ORDER BY external_account_id",
+    )
+    .bind(member_id)
+    .fetch_all(&app.state.db)
+    .await
+    .unwrap();
+    assert_eq!(
+        contracts,
+        vec![
+            ("lbp_4001".into(), "ASSURANCE_VIE".into(), "Vivaccio".into(), d("12345.67")),
+            ("lbp_4002".into(), "ASSURANCE_VIE".into(), "Assurance vie".into(), d("0.00")),
+        ]
+    );
+    // Balance only: no holding, no transaction, no savings-interest setup.
+    assert_eq!(count(&app, "SELECT count(*) FROM account_holding").await, 0);
+    assert_eq!(count(&app, "SELECT count(*) FROM \"transaction\"").await, 0);
+    assert_eq!(
+        count(&app, "SELECT count(*) FROM savings_interest_config").await,
+        1
+    );
+}
+
+#[tokio::test]
 async fn invalid_snapshots_fail_whole_and_recovery_marks_in_flight_failed() {
     let bad_snapshots = [
         json!({ "accounts": [], "unsupported": [] }),
@@ -432,6 +481,8 @@ async fn invalid_snapshots_fail_whole_and_recovery_marks_in_flight_failed() {
         json!({ "accounts": [{ "externalId": "1", "kind": "CURRENT_ACCOUNT", "name": "A", "balance": "10", "currency": "USD", "transactions": [], "snapshotComplete": true }], "unsupported": [] }),
         json!({ "accounts": [{ "externalId": "1", "kind": "CARD", "name": "C", "balance": "12.00", "currency": "EUR", "cardNature": "DEFERRED_DEBIT", "transactions": [], "snapshotComplete": true }], "unsupported": [] }),
         json!({ "accounts": [{ "externalId": "1", "kind": "CURRENT_ACCOUNT", "name": "A", "balance": "10", "currency": "EUR", "transactions": [], "snapshotComplete": false }], "unsupported": [] }),
+        json!({ "accounts": [acct("1", "LIFE_INSURANCE", Some("Vivaccio"), "-1.00")], "unsupported": [] }),
+        json!({ "accounts": [{ "externalId": "1", "kind": "LIFE_INSURANCE", "name": "Vivaccio", "balance": "10", "currency": "EUR", "transactions": [tx("t1", "2026-11-01", "10", "VERSEMENT")], "snapshotComplete": true }], "unsupported": [] }),
     ];
     for snap in bad_snapshots {
         let sidecar = MockServer::start().await;

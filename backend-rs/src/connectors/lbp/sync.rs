@@ -807,6 +807,16 @@ fn prepare(fetched: AccountsSnapshot) -> Result<Prepared, SyncError> {
             // A card balance is its outstanding: money owed, never a credit.
             return Err(invalid("a card with a positive outstanding"));
         }
+        if account_type == AccountType::AssuranceVie {
+            if balance < Decimal::ZERO {
+                return Err(invalid("a life-insurance contract with a negative balance"));
+            }
+            // A transaction on an investment account would derive a holding and replace the
+            // reported balance: the contract is imported as its value alone.
+            if account.transactions.as_ref().is_some_and(|t| !t.is_empty()) {
+                return Err(invalid("a life-insurance contract with transactions"));
+            }
+        }
         let card_nature = if account_type == AccountType::CreditCard {
             nature_of(account.card_nature.as_deref())?
         } else {
@@ -1093,6 +1103,9 @@ fn type_of(kind: Option<&str>) -> Result<AccountType, SyncError> {
         "CEL" => AccountType::Cel,
         "CARD" => AccountType::CreditCard,
         "LOAN" => AccountType::Loan,
+        // Balance only: the synthesis page shows the contract's value, not its funds. With no
+        // holding, the valuation reads the balance as is.
+        "LIFE_INSURANCE" => AccountType::AssuranceVie,
         // Never guess: an unknown kind means the format moved under us.
         _ => return Err(invalid("an unknown account kind")),
     })
@@ -1108,6 +1121,7 @@ fn fallback_name(account_type: AccountType) -> &'static str {
         AccountType::Pel => "PEL",
         AccountType::Cel => "CEL",
         AccountType::Savings => "Compte sur livret",
+        AccountType::AssuranceVie => "Assurance vie",
         _ => "La Banque Postale account",
     }
 }
@@ -1123,6 +1137,8 @@ fn color_for(account_type: AccountType) -> &'static str {
         | AccountType::Cel
         | AccountType::Savings => "#f59e0b",
         AccountType::CreditCard => "#2563eb",
+        // As the BPCE connector colours its insurer contracts.
+        AccountType::AssuranceVie => "#8b5cf6",
         _ => "#dc2626",
     }
 }

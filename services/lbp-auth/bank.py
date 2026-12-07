@@ -781,6 +781,10 @@ class HttpxBankClient:
             raise HTTPException(status_code=502, detail="UPSTREAM_FORMAT_CHANGED")
 
         for account in accounts:
+            if account["statementId"] is None:
+                # A life-insurance contract has no statement page: its value alone.
+                account["transactions"] = []
+                continue
             path = RELEVE_CCP if account["typeRecherche"] == "5" else RELEVE_CNE
             params = {
                 "compte.numero": account["statementId"],

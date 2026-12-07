@@ -141,34 +141,64 @@ class AccountCardsTest(unittest.TestCase):
         )
         self.assertEqual(parsers.parse_account_cards(page), [])
 
-    def test_a_linkless_unsupported_product_is_reported_not_fatal(self):
+    def test_a_life_insurance_card_is_read_as_its_value(self):
         unsupported: list[dict] = []
         accounts = parsers.parse_account_cards(
             fixtures.SYNTHESE_EP_WITH_LIFE_INSURANCE_HTML, unsupported
         )
 
+        self.assertEqual([a["kind"] for a in accounts], ["LIVRET_A", "LEP", "LIFE_INSURANCE"])
+        contract = accounts[2]
+        self.assertEqual(contract["name"], "Vivaccio")
+        self.assertEqual(contract["balance"], Decimal("2500.00"))
+        self.assertEqual(contract["currency"], "EUR")
+        self.assertIsNone(contract["statementId"])
+        self.assertEqual(contract["externalId"], hashlib.sha1(b"00000000009").hexdigest())
+        self.assertEqual(unsupported, [])
+
+    def test_the_other_life_insurance_names_are_recognised(self):
+        for name in ("Cachemire 2", "Excelium", "Easiovie", "Assurance vie"):
+            with self.subTest(name=name):
+                page = fixtures.LIFE_INSURANCE_CARD.replace("Vivaccio", name)
+                accounts = parsers.parse_account_cards("<ul>" + page + "</ul>", [])
+                self.assertEqual([a["kind"] for a in accounts], ["LIFE_INSURANCE"])
+
+    def test_a_life_insurance_card_without_its_number_or_balance_fails(self):
+        for broken in (
+            fixtures.LIFE_INSURANCE_CARD.replace("N&deg;&nbsp;00000000009", ""),
+            fixtures.LIFE_INSURANCE_CARD.replace('class="amount-euro"', 'class="amount"'),
+        ):
+            with self.subTest(), self.assertRaises(parsers.FormatError):
+                parsers.parse_account_cards("<ul>" + broken + "</ul>", [])
+
+    def test_a_linkless_unsupported_product_is_reported_not_fatal(self):
+        unsupported: list[dict] = []
+        accounts = parsers.parse_account_cards(
+            fixtures.SYNTHESE_EP_WITH_OTHER_PRODUCT_HTML, unsupported
+        )
+
         self.assertEqual([a["kind"] for a in accounts], ["LIVRET_A", "LEP"])
         self.assertEqual(len(unsupported), 1)
-        self.assertEqual(unsupported[0]["familyCode"], "Assurance vie")
+        self.assertEqual(unsupported[0]["familyCode"], "Prévoyance Obsèques")
         self.assertEqual(
-            unsupported[0]["externalId"], hashlib.sha1(b"00000000009").hexdigest()
+            unsupported[0]["externalId"], hashlib.sha1(b"00000000008").hexdigest()
         )
 
     def test_a_page_with_only_an_unsupported_product_is_not_a_format_error(self):
         unsupported: list[dict] = []
-        page = "<ul>" + fixtures.LIFE_INSURANCE_CARD + "</ul>"
+        page = "<ul>" + fixtures.OTHER_PRODUCT_CARD + "</ul>"
 
         self.assertEqual(parsers.parse_account_cards(page, unsupported), [])
         self.assertEqual(len(unsupported), 1)
 
     def test_a_supported_product_without_its_link_still_fails_when_collecting(self):
-        page = fixtures.LIFE_INSURANCE_CARD.replace("Assurance vie", "Livret A")
+        page = fixtures.OTHER_PRODUCT_CARD.replace("Prévoyance Obsèques", "Livret A")
         with self.assertRaises(parsers.FormatError):
             parsers.parse_account_cards("<ul>" + page + "</ul>", [])
 
     def test_without_a_collector_a_linkless_card_still_fails(self):
         with self.assertRaises(parsers.FormatError):
-            parsers.parse_account_cards(fixtures.SYNTHESE_EP_WITH_LIFE_INSURANCE_HTML)
+            parsers.parse_account_cards(fixtures.SYNTHESE_EP_WITH_OTHER_PRODUCT_HTML)
 
     def test_the_bank_no_current_account_page_parses_as_empty(self):
         # A member with savings only: the current-account synthesis page frames
